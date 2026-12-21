@@ -1,2 +1,13 @@
 __pycache__/
 *.log
+
+# BMad install tooling (not part of the plugin)
+_bmad/
+.agents/
+.claude/
+
+# BMad-generated plan/output artifacts
+_bmad-output/
+
+# BMad tooling lockfile
+skills-lock.json
