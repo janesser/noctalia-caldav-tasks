@@ -955,6 +955,16 @@ end
 
 function onRefreshClicked() requestRefresh() end
 
+-- Clear all recently completed tasks from the panel immediately (local-only;
+-- done rows are a display window, not server state).
+local function clearDoneRows()
+	for href in pairs(recent) do recent[href] = nil end
+	rebuildVisible()
+	render()
+end
+
+function onClearDoneClicked() clearDoneRows() end
+
 function onAddSubmit(value)
 	addTask(value)
 	inputSeed = inputSeed + 1
@@ -964,10 +974,19 @@ end
 render = function()
 	local shown = math.min(#visible, MAX_ROWS)
 
-	local header = ui.row({ gap = 8, align = "center" }, {
+	local headerChildren = {
 		ui.label({ text = "Tasks", fontSize = 16, fontWeight = "bold", color = "primary", flexGrow = 1 }),
-		ui.button({ glyph = "refresh", variant = "ghost", onClick = "onRefreshClicked" }),
-	})
+	}
+	if #doneRows > 0 then
+		headerChildren[#headerChildren + 1] = ui.label({ text = tostring(#doneRows), fontSize = 11, color = "on_surface/0.6" })
+		headerChildren[#headerChildren + 1] = ui.button({
+			glyph = "close", variant = "ghost",
+			tooltip = "Clear done (" .. #doneRows .. ")",
+			onClick = "onClearDoneClicked",
+		})
+	end
+	headerChildren[#headerChildren + 1] = ui.button({ glyph = "refresh", variant = "ghost", onClick = "onRefreshClicked" })
+	local header = ui.row({ gap = 8, align = "center" }, headerChildren)
 
 	local input = ui.input({
 		key = "newtask-" .. inputSeed, value = "", focus = true,
