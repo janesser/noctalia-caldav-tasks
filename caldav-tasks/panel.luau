@@ -211,6 +211,15 @@ local function setReopen(ics)
 	return edit(ics, { "STATUS", "PERCENT-COMPLETION", "COMPLETED" }, { "STATUS:NEEDS-ACTION" })
 end
 
+-- Start/stop in-progress on the server.
+local function setInProgress(ics)
+	return edit(ics, { "STATUS" }, { "STATUS:IN-PROCESS" })
+end
+
+local function setNotInProgress(ics)
+	return edit(ics, { "STATUS" }, { "STATUS:NEEDS-ACTION" })
+end
+
 -- Replace the task's categories (all CATEGORIES lines) with `tags`.
 local function setCategories(ics, tags)
 	local add = {}
@@ -507,6 +516,30 @@ local function completeTask(t)
 	end)
 end
 
+-- Reopen any done task (board DONE lane): back to NEEDS-ACTION on the server.
+local function reopenTask(t)
+	if not t or not t.done then return end
+	t.done = false
+	t.status = "NEEDS-ACTION"
+	rebuildVisible()
+	render()
+	updateTask(t, "Reopen", setReopen)
+end
+
+-- Toggle in-progress on the server (board READY <-> IN_PROGRESS).
+local function toggleInProgress(t)
+	if not t or t.done then return end
+	if tostring(t.status or "") == "IN-PROCESS" then
+		t.status = "NEEDS-ACTION"
+		rebuildVisible(); render()
+		updateTask(t, "Stop in progress", setNotInProgress)
+	else
+		t.status = "IN-PROCESS"
+		rebuildVisible(); render()
+		updateTask(t, "Start in progress", setInProgress)
+	end
+end
+
 -- Reopen a task that was completed a moment ago.
 local function undoComplete(t)
 	if not recent[t.href] then return end
@@ -789,26 +822,16 @@ local function dueInfo(raw)
 	return text, (num < todayNum)
 end
 
--- Board lanes: derived from task due dates at render time (AD-3) — no server writes.
-local function taskDueDays(t)
-	if type(t.due) ~= "string" then return nil end
-	local y, m, d = t.due:match("^(%d%d%d%d)-(%d%d)-(%d%d)")
-	if not (y and m and d) then return nil end
-	return daysFromCivil(tonumber(y), tonumber(m), tonumber(d))
-end
-
+-- Board lanes: derived from server task status at render time (AD-3) — no server writes.
+-- READY = open and not in progress; IN_PROGRESS = STATUS:IN-PROCESS; DONE = done.
 local function boardLaneOf(t)
-	local n = taskDueDays(t)
-	if not n then return "none" end
-	local today = todayNum()
-	if n < today then return "overdue" end
-	if n == today then return "today" end
-	if n <= endOfWeek(today) then return "week" end
-	return "later"
+	if t.done then return "done" end
+	if tostring(t.status or "") == "IN-PROCESS" then return "in_progress" end
+	return "ready"
 end
 
-local LANE_ORDER = { "overdue", "today", "week", "later", "none" }
-local LANE_LABELS = { overdue = "Overdue", today = "Today", week = "This week", later = "Later", none = "No date" }
+local LANE_ORDER = { "ready", "in_progress", "done" }
+local LANE_LABELS = { ready = "READY", in_progress = "IN_PROGRESS", done = "DONE" }
 
 -- Read a due-date text; tells the user and returns false if it is not a date.
 local function parseDue(text)
@@ -1183,17 +1206,38 @@ function onAddSubmit(value)
 end
 
 -- Board view: fixed lane columns (AD-3). No drag, no editor expansion, no done rows.
+local function boardCardButtons(t)
+	-- circle toggles complete/reopen; text button starts/stops in-progress (open cards only)
+	if t.done then
+		return { ui.button({
+			glyph = "arrow-back-up", variant = "ghost", controlSize = "sm", tooltip = "Reopen",
+			onClick = function() reopenTask(t) end,
+		}) }
+	end
+	return {
+		ui.button({
+			glyph = "circle", variant = "ghost", controlSize = "sm", tooltip = "Complete",
+			onClick = function() completeTask(t) end,
+		}),
+		ui.button({
+			text = (tostring(t.status or "") == "IN-PROCESS" and "stop" or "run"),
+			variant = "ghost", controlSize = "sm",
+			tooltip = (tostring(t.status or "") == "IN-PROCESS" and "Stop in progress" or "Start in progress"),
+			onClick = function() toggleInProgress(t) end,
+		}),
+	}
+end
+
 local function renderBoardTree()
 	boardFlat = {}
-	local byLane = {}
-	for _, t in ipairs(visible) do
+	local byLane = { ready = {}, in_progress = {}, done = {} }
+	for _, t in ipairs(tasks or {}) do
 		local lane = boardLaneOf(t)
-		byLane[lane] = byLane[lane] or {}
 		byLane[lane][#byLane[lane] + 1] = t
 	end
 	local columns = {}
 	for _, lane in ipairs(LANE_ORDER) do
-		local cards = byLane[lane] or {}
+		local cards = byLane[lane]
 		local cardChildren = {}
 		if #cards == 0 then
 			cardChildren[1] = ui.label({ text = "—", color = "on_surface/0.4" })
@@ -1201,13 +1245,8 @@ local function renderBoardTree()
 			for _, t in ipairs(cards) do
 				boardFlat[#boardFlat + 1] = t
 				local selected = (selectedHref ~= nil and tostring(t.href) == tostring(selectedHref))
-				local cardChildrenInner = {
-					ui.button({
-						glyph = "circle", variant = "ghost", controlSize = "sm", tooltip = "Complete",
-						onClick = function() completeTask(t) end,
-					}),
-					ui.label({ text = tostring(t.summary or ""), fontSize = 10, maxLines = 2, flexGrow = 1 }),
-				}
+				local cardChildrenInner = boardCardButtons(t)
+				cardChildrenInner[#cardChildrenInner + 1] = ui.label({ text = tostring(t.summary or ""), fontSize = 10, maxLines = 2, flexGrow = 1 })
 				for i = 1, math.min(#(t.tags or {}), 2) do
 					cardChildrenInner[#cardChildrenInner + 1] = tagChip(t.tags[i])
 				end
@@ -1215,6 +1254,7 @@ local function renderBoardTree()
 					key = "board-" .. tostring(t.href or t.summary),
 					gap = 4, align = "center", radius = selected and 4 or nil,
 					fill = selected and "on_surface/0.08" or nil,
+					opacity = t.done and 0.5 or nil,
 				}, cardChildrenInner)
 			end
 		end

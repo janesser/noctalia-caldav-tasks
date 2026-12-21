@@ -1,6 +1,6 @@
 id = "tomassplatch/caldav-tasks"
 name = "CalDAV Tasks Sync"
-version = "0.3.0"
+version = "0.3.1"
 plugin_api = 26
 author = "tomassplatch"
 license = "MIT"

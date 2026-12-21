@@ -80,3 +80,6 @@ Deferred / not verified here:
 - Board columns at panel width: cards render in lanes but the 420px panel keeps narrow columns; full-width kanban needs a wider panel (deferred).
 - README screenshots not refreshed — no live panel available in this session.
 - Unverified in live Noctalia: `close` glyph, selection highlight fill, board layout.
+
+## Amendment (2026-12-21): board lanes READY / IN_PROGRESS / DONE
+User request after v0.3.0 shipped: the 5 due-date buckets were not useful — columns now follow task STATUS instead (READY / IN_PROGRESS / DONE), matching ToDoma's kanban shape. fetch_tasks.py carries `status` through; board includes done tasks in DONE; card buttons complete/reopen and toggle in-progress via the same updateTask write path (setInProgress/setNotInProgress edit fns, same GET→edit→PUT + If-Match pattern). Spine AD-3 amended accordingly.

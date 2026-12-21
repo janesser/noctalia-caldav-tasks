@@ -371,6 +371,7 @@ def fetch_tasks(client, cal_url):
             "href": full,
             "etag": etag,
             "summary": summary or "(no summary)",
+            "status": status,
             "done": status in ("COMPLETED", "CANCELLED"),
             "tags": tags,
             "due": due,
