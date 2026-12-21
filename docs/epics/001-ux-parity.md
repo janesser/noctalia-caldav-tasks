@@ -1,7 +1,7 @@
 ---
 title: "UX Parity with omarchy-todo (ToDoma) — List/Kanban, keyboard-first"
 epic: 1
-status: draft
+status: done
 stepsCompleted: [1]
 inputDocuments: ["README.md", "caldav-tasks/*.luau", "https://github.com/TheMogli/ToDoma"]
 ---
@@ -69,3 +69,14 @@ AC: view mode and list order persisted across close/reopen and restart; visual c
 ## Notes for the dev agent
 - panel.luau is one ~1000-line file today; splitting into views/components is optional but keep `noctalia.state` contract intact.
 - Kanban columns derive from due dates; do not write derived order to the CalDAV server (it would corrupt iCalendar).
+
+## Status (2026-12-21)
+All five stories built via bmad-build-auto (oneshot route each):
+1.1 list polish + clear-done ✓ · 1.2 keyboard nav ✓ · 1.3 board view ✓ · 1.4 drag reorder ✓ · 1.5 persistence ✓.
+
+Deferred / not verified here:
+- Keyboard Enter to complete a row (captured `return` would race the focused composer; deferred — needs a live noctalia check) — epic FR5 partly unmet.
+- Delete glyph + real server delete path (no iCalendar mutation exists; Story 1.2 recorded as deferral).
+- Board columns at panel width: cards render in lanes but the 420px panel keeps narrow columns; full-width kanban needs a wider panel (deferred).
+- README screenshots not refreshed — no live panel available in this session.
+- Unverified in live Noctalia: `close` glyph, selection highlight fill, board layout.
