@@ -11,7 +11,40 @@ local CHIPS_PER_ROW = 5 -- quick-date chips per line; lower it if they are clipp
 local inputSeed = 0
 local editingTask = nil -- the task whose editor is expanded
 local viewMode = "list" -- "list" | "board"; memory only in this story (Story 1.5 persists)
-local localOrder = {} -- href -> position index (AD-4, in-memory; Story 1.5 persists)
+local localOrder = {} -- href -> position index (AD-4; AD-2 persistence lands here)
+
+-- View-state persistence (AD-2): { version=1, viewMode, order:[hrefs] } — single writer.
+local function saveViewState()
+	pcall(function()
+		local ordered = {}
+		local pairs_list = {}
+		for href, idx in pairs(localOrder) do table.insert(pairs_list, { href = href, idx = idx }) end
+		table.sort(pairs_list, function(a, b) return a.idx < b.idx end)
+		for _, e in ipairs(pairs_list) do ordered[#ordered + 1] = e.href end
+		local dir = noctalia.pluginDataDir()
+		if not dir then return end
+		noctalia.writeFile(dir .. "/view-state.json", noctalia.json.encode({ version = 1, viewMode = viewMode, order = ordered }))
+	end)
+end
+
+local pendingOrder = nil -- order restored once tasks are known (see rebuildVisible)
+local function loadViewState()
+	pcall(function()
+		local dir = noctalia.pluginDataDir()
+		if not dir then return end
+		local ok, raw = pcall(noctalia.readFile, dir .. "/view-state.json")
+		if not (ok and raw and raw ~= "") then return end
+		local data = noctalia.json.decode(raw)
+		if type(data) ~= "table" or data.version ~= 1 then return end -- reject foreign/corrupt schema
+		if data.viewMode == "board" or data.viewMode == "list" then viewMode = data.viewMode end
+		if type(data.order) == "table" then
+			pendingOrder = {}
+			for _, href in ipairs(data.order) do
+				if type(href) == "string" and href ~= "" then pendingOrder[#pendingOrder + 1] = href end
+			end
+		end
+	end)
+end
 local boardFlat = {} -- cards in flat lane order, rebuilt each board render (onKey uses it)
 local selectedHref = nil -- keyboard selection: single href (AD-5, memory only)
 local composerFocusPending = false -- set before a render that must grab composer focus once
@@ -240,6 +273,7 @@ end
 local function setOrder(newHrefs)
 	localOrder = {}
 	for i, href in ipairs(newHrefs) do localOrder[tostring(href)] = i end
+	saveViewState()
 end
 
 local function pruneOrder()
@@ -265,6 +299,19 @@ end
 
 local function rebuildVisible()
 	pruneRecent()
+	if pendingOrder then
+		-- restore deferred order once tasks are known: drop unknown hrefs, renumber, rewrite file (AD-2)
+		local live = {}
+		for _, t in ipairs(tasks or {}) do live[tostring(t.href)] = true end
+		local restored = {}
+		for _, href in ipairs(pendingOrder) do
+			if live[href] then restored[#restored + 1] = href end
+		end
+		pendingOrder = nil
+		localOrder = {}
+		for i, href in ipairs(restored) do localOrder[href] = i end
+		saveViewState()
+	end
 	pruneOrder()
 	visible = {}
 	doneRows = {}
@@ -675,7 +722,7 @@ local function addTask(value)
 	}
 	local minIdx = math.huge
 	for _, v in pairs(localOrder) do if v < minIdx then minIdx = v end end
-	localOrder[tostring(href)] = (minIdx == math.huge and 1 or (minIdx - 1)) -- pin the creating entry to the top
+	localOrder[tostring(href)] = (minIdx == math.huge and 1 or (minIdx - 1)) -- pin the creating entry to the top (memory only; disk rewrite happens on success/failure paths below)
 	local updated = { newTask }
 	for _, x in ipairs(tasks) do updated[#updated + 1] = x end
 	tasks = updated
@@ -701,6 +748,7 @@ local function addTask(value)
 			end
 			tasks = kept
 			rebuildVisible()
+			saveViewState() -- drop the temp href from the file too (AD-2)
 			render()
 		end
 		requestRefresh()
@@ -1057,6 +1105,8 @@ function onReorder(payload, value)
 	render()
 end
 
+loadViewState()
+
 -- Keyboard navigation (Story 1.2): single href selection in memory, open rows only.
 local function selectedTask()
 	if not selectedHref then return nil end
@@ -1178,7 +1228,7 @@ local function renderBoardTree()
 	})
 end
 
-function onToggleView() viewMode = (viewMode == "list" and "board" or "list"); render() end
+function onToggleView() viewMode = (viewMode == "list" and "board" or "list"); saveViewState(); render() end
 
 render = function()
 	local shown = math.min(#visible, MAX_ROWS)
