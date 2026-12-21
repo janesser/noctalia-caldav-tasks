@@ -1221,7 +1221,7 @@ local function boardCardButtons(t)
 		}),
 		ui.button({
 			text = (tostring(t.status or "") == "IN-PROCESS" and "stop" or "run"),
-			variant = "ghost", controlSize = "sm",
+			variant = "ghost", controlSize = "sm", fontSize = 9,
 			tooltip = (tostring(t.status or "") == "IN-PROCESS" and "Stop in progress" or "Start in progress"),
 			onClick = function() toggleInProgress(t) end,
 		}),
@@ -1246,21 +1246,18 @@ local function renderBoardTree()
 				boardFlat[#boardFlat + 1] = t
 				local selected = (selectedHref ~= nil and tostring(t.href) == tostring(selectedHref))
 				local cardChildrenInner = boardCardButtons(t)
-				cardChildrenInner[#cardChildrenInner + 1] = ui.label({ text = tostring(t.summary or ""), fontSize = 10, maxLines = 2, flexGrow = 1 })
-				for i = 1, math.min(#(t.tags or {}), 2) do
-					cardChildrenInner[#cardChildrenInner + 1] = tagChip(t.tags[i])
-				end
+				cardChildrenInner[#cardChildrenInner + 1] = ui.label({ text = tostring(t.summary or ""), fontSize = 10, maxLines = 1, flexGrow = 1 })
 				cardChildren[#cardChildren + 1] = ui.row({
 					key = "board-" .. tostring(t.href or t.summary),
-					gap = 4, align = "center", radius = selected and 4 or nil,
+					gap = 2, align = "center", radius = selected and 3 or nil,
 					fill = selected and "on_surface/0.08" or nil,
 					opacity = t.done and 0.5 or nil,
 				}, cardChildrenInner)
 			end
 		end
-		columns[#columns + 1] = ui.column({ gap = 4, flexGrow = 1, paddingV = 2 }, {
-			ui.label({ text = LANE_LABELS[lane] .. " (" .. #cards .. ")", fontSize = 10, color = "on_surface/0.6", fontWeight = "bold" }),
-			ui.column({ gap = 4 }, cardChildren),
+		columns[#columns + 1] = ui.column({ gap = 3, flexGrow = 1, paddingV = 0 }, {
+			ui.label({ text = LANE_LABELS[lane] .. " (" .. #cards .. ")", fontSize = 9, color = "on_surface/0.6", fontWeight = "bold" }),
+			ui.column({ gap = 3 }, cardChildren),
 		})
 	end
 	return ui.scroll({ gap = 4, flexGrow = 1, revealKey = selectedHref and ("board-" .. tostring(selectedHref)) or nil }, {

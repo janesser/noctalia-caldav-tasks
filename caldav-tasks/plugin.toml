@@ -1,6 +1,6 @@
 id = "tomassplatch/caldav-tasks"
 name = "CalDAV Tasks Sync"
-version = "0.3.1"
+version = "0.3.2"
 plugin_api = 26
 author = "tomassplatch"
 license = "MIT"
@@ -56,6 +56,6 @@ entry = "widget.luau"
 [[panel]]
 id = "panel"
 entry = "panel.luau"
-width = 420
+width = 480
 height = 560
 capture_keys = ["up", "down", "j", "k", "e", "g", "v"]
