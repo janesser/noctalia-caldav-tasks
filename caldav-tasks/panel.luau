@@ -11,6 +11,7 @@ local CHIPS_PER_ROW = 5 -- quick-date chips per line; lower it if they are clipp
 local inputSeed = 0
 local editingTask = nil -- the task whose editor is expanded
 local viewMode = "list" -- "list" | "board"; memory only in this story (Story 1.5 persists)
+local localOrder = {} -- href -> position index (AD-4, in-memory; Story 1.5 persists)
 local boardFlat = {} -- cards in flat lane order, rebuilt each board render (onKey uses it)
 local selectedHref = nil -- keyboard selection: single href (AD-5, memory only)
 local composerFocusPending = false -- set before a render that must grab composer focus once
@@ -236,8 +237,35 @@ local function pruneRecent()
 	return removed
 end
 
+local function setOrder(newHrefs)
+	localOrder = {}
+	for i, href in ipairs(newHrefs) do localOrder[tostring(href)] = i end
+end
+
+local function pruneOrder()
+	local live = {}
+	for _, t in ipairs(tasks or {}) do live[tostring(t.href)] = true end
+	for href in pairs(localOrder) do if not live[href] then localOrder[href] = nil end end
+end
+
+-- Sort open tasks by the order map; unmapped hrefs keep their original relative order (appended at end).
+local function applyOrder(vis)
+	local indexed, unmapped = {}, {}
+	for i, t in ipairs(vis) do
+		local idx = localOrder[tostring(t.href)]
+		if idx then indexed[#indexed + 1] = { t = t, idx = idx } else unmapped[#unmapped + 1] = { t = t, orig = i } end
+	end
+	table.sort(indexed, function(a, b) return a.idx < b.idx end)
+	table.sort(unmapped, function(a, b) return a.orig < b.orig end)
+	local out = {}
+	for _, e in ipairs(indexed) do out[#out + 1] = e.t end
+	for _, e in ipairs(unmapped) do out[#out + 1] = e.t end
+	return out
+end
+
 local function rebuildVisible()
 	pruneRecent()
+	pruneOrder()
 	visible = {}
 	doneRows = {}
 	local byHref = {}
@@ -247,6 +275,7 @@ local function rebuildVisible()
 			visible[#visible + 1] = t
 		end
 	end
+	visible = applyOrder(visible)
 	local entries = {}
 	for href, info in pairs(recent) do
 		entries[#entries + 1] = { task = byHref[href] or info.task, at = info.at }
@@ -644,6 +673,9 @@ local function addTask(value)
 		href = href, etag = nil, summary = text,
 		done = false, tags = {}, due = dueDigits, creating = true,
 	}
+	local minIdx = math.huge
+	for _, v in pairs(localOrder) do if v < minIdx then minIdx = v end end
+	localOrder[tostring(href)] = (minIdx == math.huge and 1 or (minIdx - 1)) -- pin the creating entry to the top
 	local updated = { newTask }
 	for _, x in ipairs(tasks) do updated[#updated + 1] = x end
 	tasks = updated
@@ -924,6 +956,11 @@ end
 local function taskRow(task)
 	local tags = task.tags or {}
 	local children = {
+		ui.dragSource({
+			key = "grip-" .. tostring(task.href or task.summary),
+			dragType = "item", payload = tostring(task.href or task.summary),
+			previewAncestor = 1, liftFromLayout = true, width = 24, height = 24,
+		}, { ui.glyph({ name = "menu-2", size = 14, color = "on_surface/0.6" }) }),
 		ui.button({ glyph = "circle", variant = "ghost", onClick = function() completeTask(task) end }),
 		ui.label({ text = tostring(task.summary), maxLines = 1, flexGrow = 1 }),
 	}
@@ -992,6 +1029,33 @@ local function clearDoneRows()
 end
 
 function onClearDoneClicked() clearDoneRows() end
+
+-- Drag reorder (Story 1.4): move dragged href into the insertion point, in-memory only.
+function onReorder(payload, value)
+	local dragged = tostring(payload or "")
+	if dragged == "" then return end
+	-- only the shown slice participates; tail tasks keep their relative order after it
+	local shownN = math.min(#visible, MAX_ROWS)
+	local cur = {}
+	for i = 1, shownN do cur[#cur + 1] = tostring(visible[i].href) end
+	local from = nil
+	for i, h in ipairs(cur) do if h == dragged then from = i break end end
+	if not from then return end
+	table.remove(cur, from)
+	if value == "end" then
+		cur[#cur + 1] = dragged
+	else
+		local anchor = string.match(tostring(value or ""), "^before:(.+)$")
+		if not anchor then return end
+		if anchor == dragged then return end -- drop on own top zone: no-op
+		local idx = nil
+		for i, h in ipairs(cur) do if h == anchor then idx = i break end end
+		if idx then table.insert(cur, idx, dragged) else return end -- unknown anchor: no-op
+	end
+	setOrder(cur)
+	rebuildVisible()
+	render()
+end
 
 -- Keyboard navigation (Story 1.2): single href selection in memory, open rows only.
 local function selectedTask()
@@ -1149,13 +1213,23 @@ render = function()
 			ui.label({ text = "All done!", color = "on_surface/0.6" }),
 		})
 	else
+		-- thin insertion zones around each row (drag reorder); drag is mouse-only
 		for i = 1, shown do
 			local t = visible[i]
+			rows[#rows + 1] = ui.dropZone({
+				key = "zone-before-" .. tostring(t.href or t.summary), accepts = { "item" }, value = "before:" .. tostring(t.href or t.summary), onDrop = "onReorder",
+				height = 3, expandOnDrag = true, hitSlop = 48,
+			})
 			rows[#rows + 1] = taskRow(t)
 			if editingTask == t then
 				rows[#rows + 1] = tagEditor(t)
 			end
 		end
+		-- zone after the last row: append at end
+		rows[#rows + 1] = ui.dropZone({
+			key = "zone-end", accepts = { "item" }, value = "end", onDrop = "onReorder",
+			height = 3, expandOnDrag = true, hitSlop = 48,
+		})
 		if #visible > MAX_ROWS then
 			rows[#rows + 1] = ui.label({
 				text = "Showing the first " .. MAX_ROWS .. " of " .. #visible .. " open",
