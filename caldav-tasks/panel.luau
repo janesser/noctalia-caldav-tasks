@@ -516,30 +516,6 @@ local function completeTask(t)
 	end)
 end
 
--- Reopen any done task (board DONE lane): back to NEEDS-ACTION on the server.
-local function reopenTask(t)
-	if not t or not t.done then return end
-	t.done = false
-	t.status = "NEEDS-ACTION"
-	rebuildVisible()
-	render()
-	updateTask(t, "Reopen", setReopen)
-end
-
--- Toggle in-progress on the server (board READY <-> IN_PROGRESS).
-local function toggleInProgress(t)
-	if not t or t.done then return end
-	if tostring(t.status or "") == "IN-PROCESS" then
-		t.status = "NEEDS-ACTION"
-		rebuildVisible(); render()
-		updateTask(t, "Stop in progress", setNotInProgress)
-	else
-		t.status = "IN-PROCESS"
-		rebuildVisible(); render()
-		updateTask(t, "Start in progress", setInProgress)
-	end
-end
-
 -- Reopen a task that was completed a moment ago.
 local function undoComplete(t)
 	if not recent[t.href] then return end
@@ -1147,6 +1123,16 @@ local function focusComposer()
 	render()
 end
 
+-- Selection across the whole task set (board includes done cards).
+local function selectedTaskAny()
+	if not selectedHref then return nil end
+	for _, t in ipairs(tasks or {}) do
+		if tostring(t.href) == tostring(selectedHref) then return t end
+	end
+	selectedHref = nil -- stale selection: prune instead of acting on a vanished row
+	return nil
+end
+
 function onKey(chord, pressed)
 	if not pressed then return end
 	if chord == "v" then onToggleView(); return end
@@ -1182,6 +1168,13 @@ function onKey(chord, pressed)
 		render()
 		return
 	end
+	if chord == "return" then
+		local t = selectedTaskAny()
+		if t then
+			if t.done then reopenTaskByWrite(t) else completeTask(t) end
+		end
+		return
+	end
 	if chord == "e" then
 		if viewMode == "board" then return end -- editor expansion stays list-only
 		local t = selectedTask()
@@ -1206,26 +1199,54 @@ function onAddSubmit(value)
 end
 
 -- Board view: fixed lane columns (AD-3). No drag, no editor expansion, no done rows.
-local function boardCardButtons(t)
-	-- circle toggles complete/reopen; text button starts/stops in-progress (open cards only)
-	if t.done then
-		return { ui.button({
-			glyph = "arrow-back-up", variant = "ghost", controlSize = "sm", tooltip = "Reopen",
-			onClick = function() reopenTask(t) end,
-		}) }
+-- Board card: text only (no buttons) — drag&drop and bindings move tasks.
+local function boardCard(t)
+	local selected = (selectedHref ~= nil and tostring(t.href) == tostring(selectedHref))
+	return ui.dragSource({
+		key = "board-" .. tostring(t.href or t.summary),
+		dragType = "task", payload = tostring(t.href or t.summary),
+		previewAncestor = 0, grabCursor = true,
+		radius = selected and 3 or nil, fill = selected and "on_surface/0.08" or nil,
+		opacity = t.done and 0.5 or nil,
+	}, { ui.label({ text = tostring(t.summary or ""), fontSize = 10, maxLines = 1 }) })
+end
+
+-- Reopen a done task via the same single-write edit as the ready-drop path.
+local function reopenTaskByWrite(t)
+	t.done = false; t.status = "NEEDS-ACTION"
+	rebuildVisible(); render()
+	updateTask(t, "Reopen", setReadyFromAny)
+end
+
+-- Lane drop: READY/IN_PROGRESS/DONE — one server write per move (AD-3).
+function onLaneDrop(payload, lane)
+	local dragged = tostring(payload or "")
+	if dragged == "" then return end
+	for _, t in ipairs(tasks or {}) do
+		if tostring(t.href) == dragged then
+			local status = tostring(t.status or "")
+			if lane == "done" and not t.done then
+				completeTask(t) -- server write + local done state (existing path)
+			elseif lane == "ready" and (status ~= "NEEDS-ACTION" or t.done) then
+				reopenTaskByWrite(t)
+			elseif lane == "in_progress" and status ~= "IN-PROCESS" then
+				t.done = false; t.status = "IN-PROCESS"
+				rebuildVisible(); render()
+				updateTask(t, "Start in progress", setInProgressFromAny)
+			end
+			return
+		end
 	end
-	return {
-		ui.button({
-			glyph = "circle", variant = "ghost", controlSize = "sm", tooltip = "Complete",
-			onClick = function() completeTask(t) end,
-		}),
-		ui.button({
-			text = (tostring(t.status or "") == "IN-PROCESS" and "stop" or "run"),
-			variant = "ghost", controlSize = "sm", fontSize = 9,
-			tooltip = (tostring(t.status or "") == "IN-PROCESS" and "Stop in progress" or "Start in progress"),
-			onClick = function() toggleInProgress(t) end,
-		}),
-	}
+end
+
+-- A ready card (open, not IN-PROCESS): no-op. A done/IN_PROGRESS card goes to NEEDS-ACTION.
+local function setReadyFromAny(ics)
+	return edit(ics, { "STATUS", "PERCENT-COMPLETION", "COMPLETED" }, { "STATUS:NEEDS-ACTION" })
+end
+
+-- An in-progress card (any prior state): one write to IN-PROCESS.
+local function setInProgressFromAny(ics)
+	return edit(ics, { "STATUS", "PERCENT-COMPLETION", "COMPLETED" }, { "STATUS:IN-PROCESS" })
 end
 
 local function renderBoardTree()
@@ -1244,20 +1265,17 @@ local function renderBoardTree()
 		else
 			for _, t in ipairs(cards) do
 				boardFlat[#boardFlat + 1] = t
-				local selected = (selectedHref ~= nil and tostring(t.href) == tostring(selectedHref))
-				local cardChildrenInner = boardCardButtons(t)
-				cardChildrenInner[#cardChildrenInner + 1] = ui.label({ text = tostring(t.summary or ""), fontSize = 10, maxLines = 1, flexGrow = 1 })
-				cardChildren[#cardChildren + 1] = ui.row({
-					key = "board-" .. tostring(t.href or t.summary),
-					gap = 2, align = "center", radius = selected and 3 or nil,
-					fill = selected and "on_surface/0.08" or nil,
-					opacity = t.done and 0.5 or nil,
-				}, cardChildrenInner)
+				cardChildren[#cardChildren + 1] = boardCard(t)
 			end
 		end
-		columns[#columns + 1] = ui.column({ gap = 3, flexGrow = 1, paddingV = 0 }, {
-			ui.label({ text = LANE_LABELS[lane] .. " (" .. #cards .. ")", fontSize = 9, color = "on_surface/0.6", fontWeight = "bold" }),
-			ui.column({ gap = 3 }, cardChildren),
+		columns[#columns + 1] = ui.column({ gap = 3, flexGrow = 1 }, {
+			ui.dropZone({
+				key = "lane-" .. lane, accepts = { "task" }, value = lane, onDrop = "onLaneDrop",
+				direction = "column", gap = 3, paddingV = 2, radius = 4,
+			}, {
+				ui.label({ text = LANE_LABELS[lane] .. " (" .. #cards .. ")", fontSize = 9, color = "on_surface/0.6", fontWeight = "bold" }),
+				ui.column({ gap = 3 }, cardChildren),
+			}),
 		})
 	end
 	return ui.scroll({ gap = 4, flexGrow = 1, revealKey = selectedHref and ("board-" .. tostring(selectedHref)) or nil }, {
