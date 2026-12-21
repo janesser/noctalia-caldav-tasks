@@ -10,6 +10,8 @@ local ROOT_HEIGHT = PANEL_HEIGHT - 16
 local CHIPS_PER_ROW = 5 -- quick-date chips per line; lower it if they are clipped
 local inputSeed = 0
 local editingTask = nil -- the task whose editor is expanded
+local viewMode = "list" -- "list" | "board"; memory only in this story (Story 1.5 persists)
+local boardFlat = {} -- cards in flat lane order, rebuilt each board render (onKey uses it)
 local selectedHref = nil -- keyboard selection: single href (AD-5, memory only)
 local composerFocusPending = false -- set before a render that must grab composer focus once
 local tagQuery = ""     -- current text in the tag filter input
@@ -707,6 +709,27 @@ local function dueInfo(raw)
 	return text, (num < todayNum)
 end
 
+-- Board lanes: derived from task due dates at render time (AD-3) — no server writes.
+local function taskDueDays(t)
+	if type(t.due) ~= "string" then return nil end
+	local y, m, d = t.due:match("^(%d%d%d%d)-(%d%d)-(%d%d)")
+	if not (y and m and d) then return nil end
+	return daysFromCivil(tonumber(y), tonumber(m), tonumber(d))
+end
+
+local function boardLaneOf(t)
+	local n = taskDueDays(t)
+	if not n then return "none" end
+	local today = todayNum()
+	if n < today then return "overdue" end
+	if n == today then return "today" end
+	if n <= endOfWeek(today) then return "week" end
+	return "later"
+end
+
+local LANE_ORDER = { "overdue", "today", "week", "later", "none" }
+local LANE_LABELS = { overdue = "Overdue", today = "Today", week = "This week", later = "Later", none = "No date" }
+
 -- Read a due-date text; tells the user and returns false if it is not a date.
 local function parseDue(text)
 	local ok, ymd = parseDueText(text, todayNum())
@@ -989,38 +1012,41 @@ end
 
 function onKey(chord, pressed)
 	if not pressed then return end
+	if chord == "v" then onToggleView(); return end
 	if chord == "g" then focusComposer(); return end
+	local navList = (viewMode == "board" and boardFlat or visible)
 	if chord == "up" or chord == "k" then
 		local idx = nil
-		for i, t in ipairs(visible) do
+		for i, t in ipairs(navList) do
 			if tostring(t.href) == tostring(selectedHref) then idx = i break end
 		end
 		if idx == nil then
-			selectedHref = visible[1] and tostring(visible[1].href) or nil
+			selectedHref = navList[1] and tostring(navList[1].href) or nil
 			render()
 			return
 		end
 		if idx <= 1 then focusComposer(); return end
-		selectedHref = tostring(visible[idx - 1].href)
+		selectedHref = tostring(navList[idx - 1].href)
 		render()
 		return
 	end
 	if chord == "down" or chord == "j" then
 		local idx = nil
-		for i, t in ipairs(visible) do
+		for i, t in ipairs(navList) do
 			if tostring(t.href) == tostring(selectedHref) then idx = i break end
 		end
 		if idx == nil then
-			selectedHref = visible[1] and tostring(visible[1].href) or nil
+			selectedHref = navList[1] and tostring(navList[1].href) or nil
 			render()
 			return
 		end
-		if idx >= #visible then render(); return end -- clamp at last row
-		selectedHref = tostring(visible[idx + 1].href)
+		if idx >= #navList then render(); return end -- clamp at last row
+		selectedHref = tostring(navList[idx + 1].href)
 		render()
 		return
 	end
 	if chord == "e" then
+		if viewMode == "board" then return end -- editor expansion stays list-only
 		local t = selectedTask()
 		if t then
 			if editingTask == t then
@@ -1042,6 +1068,54 @@ function onAddSubmit(value)
 	render()
 end
 
+-- Board view: fixed lane columns (AD-3). No drag, no editor expansion, no done rows.
+local function renderBoardTree()
+	boardFlat = {}
+	local byLane = {}
+	for _, t in ipairs(visible) do
+		local lane = boardLaneOf(t)
+		byLane[lane] = byLane[lane] or {}
+		byLane[lane][#byLane[lane] + 1] = t
+	end
+	local columns = {}
+	for _, lane in ipairs(LANE_ORDER) do
+		local cards = byLane[lane] or {}
+		local cardChildren = {}
+		if #cards == 0 then
+			cardChildren[1] = ui.label({ text = "—", color = "on_surface/0.4" })
+		else
+			for _, t in ipairs(cards) do
+				boardFlat[#boardFlat + 1] = t
+				local selected = (selectedHref ~= nil and tostring(t.href) == tostring(selectedHref))
+				local cardChildrenInner = {
+					ui.button({
+						glyph = "circle", variant = "ghost", controlSize = "sm", tooltip = "Complete",
+						onClick = function() completeTask(t) end,
+					}),
+					ui.label({ text = tostring(t.summary or ""), fontSize = 10, maxLines = 2, flexGrow = 1 }),
+				}
+				for i = 1, math.min(#(t.tags or {}), 2) do
+					cardChildrenInner[#cardChildrenInner + 1] = tagChip(t.tags[i])
+				end
+				cardChildren[#cardChildren + 1] = ui.row({
+					key = "board-" .. tostring(t.href or t.summary),
+					gap = 4, align = "center", radius = selected and 4 or nil,
+					fill = selected and "on_surface/0.08" or nil,
+				}, cardChildrenInner)
+			end
+		end
+		columns[#columns + 1] = ui.column({ gap = 4, flexGrow = 1, paddingV = 2 }, {
+			ui.label({ text = LANE_LABELS[lane] .. " (" .. #cards .. ")", fontSize = 10, color = "on_surface/0.6", fontWeight = "bold" }),
+			ui.column({ gap = 4 }, cardChildren),
+		})
+	end
+	return ui.scroll({ gap = 4, flexGrow = 1, revealKey = selectedHref and ("board-" .. tostring(selectedHref)) or nil }, {
+		ui.row({ gap = 6, align = "stretch" }, columns),
+	})
+end
+
+function onToggleView() viewMode = (viewMode == "list" and "board" or "list"); render() end
+
 render = function()
 	local shown = math.min(#visible, MAX_ROWS)
 
@@ -1056,6 +1130,10 @@ render = function()
 			onClick = "onClearDoneClicked",
 		})
 	end
+	headerChildren[#headerChildren + 1] = ui.button({
+		text = (viewMode == "list" and "Board" or "List"), variant = "ghost", controlSize = "sm",
+		onClick = "onToggleView", tooltip = "Toggle list/board view (v)",
+	})
 	headerChildren[#headerChildren + 1] = ui.button({ glyph = "refresh", variant = "ghost", onClick = "onRefreshClicked" })
 	local header = ui.row({ gap = 8, align = "center" }, headerChildren)
 
@@ -1091,12 +1169,21 @@ render = function()
 		rows[#rows + 1] = doneRow(t)
 	end
 
-	panel.render(ui.column({ gap = 8, padding = 12, height = ROOT_HEIGHT }, {
-		header,
-		input,
-		ui.separator({}),
-		ui.scroll({ gap = 4, flexGrow = 1, revealKey = selectedHref and ("task-" .. tostring(selectedHref)) or nil }, rows),
-	}))
+	if viewMode == "board" then
+		panel.render(ui.column({ gap = 8, padding = 12, height = ROOT_HEIGHT }, {
+			header,
+			input,
+			ui.separator({}),
+			renderBoardTree(),
+		}))
+	else
+		panel.render(ui.column({ gap = 8, padding = 12, height = ROOT_HEIGHT }, {
+			header,
+			input,
+			ui.separator({}),
+			ui.scroll({ gap = 4, flexGrow = 1, revealKey = selectedHref and ("task-" .. tostring(selectedHref)) or nil }, rows),
+		}))
+	end
 	composerFocusPending = false
 end
 
