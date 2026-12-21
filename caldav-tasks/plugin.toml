@@ -58,3 +58,4 @@ id = "panel"
 entry = "panel.luau"
 width = 420
 height = 560
+capture_keys = ["up", "down", "j", "k", "e", "g"]

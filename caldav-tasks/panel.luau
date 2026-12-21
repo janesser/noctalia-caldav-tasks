@@ -10,6 +10,8 @@ local ROOT_HEIGHT = PANEL_HEIGHT - 16
 local CHIPS_PER_ROW = 5 -- quick-date chips per line; lower it if they are clipped
 local inputSeed = 0
 local editingTask = nil -- the task whose editor is expanded
+local selectedHref = nil -- keyboard selection: single href (AD-5, memory only)
+local composerFocusPending = false -- set before a render that must grab composer focus once
 local tagQuery = ""     -- current text in the tag filter input
 local tagSeed = 0       -- bumped to re-create (clear) the tag input
 local dueSeed = 0       -- bumped to re-create the due-date input
@@ -928,10 +930,13 @@ local function taskRow(task)
 			render()
 		end,
 	})
+	local selected = (selectedHref ~= nil and tostring(task.href) == tostring(selectedHref))
 	return ui.row({
 		key = "task-" .. tostring(task.href or task.summary),
 		gap = 8,
 		align = "center",
+		fill = selected and "on_surface/0.08" or nil,
+		radius = selected and 4 or nil,
 		tooltip = (#tags > 0) and table.concat(tags, ", ") or nil,
 	}, children)
 end
@@ -965,9 +970,75 @@ end
 
 function onClearDoneClicked() clearDoneRows() end
 
+-- Keyboard navigation (Story 1.2): single href selection in memory, open rows only.
+local function selectedTask()
+	if not selectedHref then return nil end
+	for _, t in ipairs(visible) do
+		if tostring(t.href) == tostring(selectedHref) then return t end
+	end
+	selectedHref = nil -- stale selection: prune instead of acting on a vanished row
+	return nil
+end
+
+local function focusComposer()
+	-- fresh key makes the host create the input with focus once (no steal elsewhere)
+	inputSeed = inputSeed + 1
+	composerFocusPending = true
+	render()
+end
+
+function onKey(chord, pressed)
+	if not pressed then return end
+	if chord == "g" then focusComposer(); return end
+	if chord == "up" or chord == "k" then
+		local idx = nil
+		for i, t in ipairs(visible) do
+			if tostring(t.href) == tostring(selectedHref) then idx = i break end
+		end
+		if idx == nil then
+			selectedHref = visible[1] and tostring(visible[1].href) or nil
+			render()
+			return
+		end
+		if idx <= 1 then focusComposer(); return end
+		selectedHref = tostring(visible[idx - 1].href)
+		render()
+		return
+	end
+	if chord == "down" or chord == "j" then
+		local idx = nil
+		for i, t in ipairs(visible) do
+			if tostring(t.href) == tostring(selectedHref) then idx = i break end
+		end
+		if idx == nil then
+			selectedHref = visible[1] and tostring(visible[1].href) or nil
+			render()
+			return
+		end
+		if idx >= #visible then render(); return end -- clamp at last row
+		selectedHref = tostring(visible[idx + 1].href)
+		render()
+		return
+	end
+	if chord == "e" then
+		local t = selectedTask()
+		if t then
+			if editingTask == t then
+				editingTask = nil
+			else
+				editingTask = t
+			end
+			tagQuery = ""; dueDraft = nil; titleDraft = nil
+			render()
+		end
+		return
+	end
+end
+
 function onAddSubmit(value)
 	addTask(value)
-	inputSeed = inputSeed + 1
+	inputSeed = inputSeed + 1 -- fresh key: host creates the composer focused once (stays put for next task)
+	composerFocusPending = true
 	render()
 end
 
@@ -989,7 +1060,7 @@ render = function()
 	local header = ui.row({ gap = 8, align = "center" }, headerChildren)
 
 	local input = ui.input({
-		key = "newtask-" .. inputSeed, value = "", focus = true,
+		key = "newtask-" .. inputSeed, value = "", focus = composerFocusPending or nil,
 		placeholder = "New task… (Enter to add; !fri = due Friday)", onSubmit = "onAddSubmit",
 	})
 
@@ -1024,8 +1095,9 @@ render = function()
 		header,
 		input,
 		ui.separator({}),
-		ui.scroll({ gap = 4, flexGrow = 1 }, rows),
+		ui.scroll({ gap = 4, flexGrow = 1, revealKey = selectedHref and ("task-" .. tostring(selectedHref)) or nil }, rows),
 	}))
+	composerFocusPending = false
 end
 
 function onOpen(_context)
