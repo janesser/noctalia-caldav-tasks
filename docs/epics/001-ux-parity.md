@@ -83,3 +83,6 @@ Deferred / not verified here:
 
 ## Amendment (2026-12-21): board lanes READY / IN_PROGRESS / DONE
 User request after v0.3.0 shipped: the 5 due-date buckets were not useful — columns now follow task STATUS instead (READY / IN_PROGRESS / DONE), matching ToDoma's kanban shape. fetch_tasks.py carries `status` through; board includes done tasks in DONE; card buttons complete/reopen and toggle in-progress via the same updateTask write path (setInProgress/setNotInProgress edit fns, same GET→edit→PUT + If-Match pattern). Spine AD-3 amended accordingly.
+
+## Amendment (2026-12-21): board cards text-only + drag&drop lanes + Enter binding
+User request after v0.3.2: remove all buttons from cards — task text only; tasks move between READY/IN_PROGRESS/DONE by drag&drop (whole-card dragSource, lane dropZones) and bindings (Enter completes/reopens the selected card via existing write paths). v0.3.3.
