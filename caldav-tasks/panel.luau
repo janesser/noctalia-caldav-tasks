@@ -9,6 +9,7 @@ local PANEL_HEIGHT = 560 -- keep in sync with the [[panel]] height in plugin.tom
 local ROOT_HEIGHT = PANEL_HEIGHT - 16
 local CHIPS_PER_ROW = 5 -- quick-date chips per line; lower it if they are clipped
 local inputSeed = 0
+local pendingComposerValue = nil -- text retained on a failed add, rendered by the next fresh composer
 local editingTask = nil -- the task whose editor is expanded
 local viewMode = "list" -- "list" | "board"; memory only in this story (Story 1.5 persists)
 local localOrder = {} -- href -> position index (AD-4; AD-2 persistence lands here)
@@ -52,6 +53,7 @@ local composerFocusPending = false -- set before a render that must grab compose
 local tagQuery = ""     -- current text in the tag filter input
 local tagSeed = 0       -- bumped to re-create (clear) the tag input
 local dueSeed = 0       -- bumped to re-create the due-date input
+local titleSeed = 0     -- bumped to re-create the title input
 local dueDraft = nil    -- {href, text}: due-date text typed but not yet submitted
 local titleDraft = nil  -- {href, text}: title text typed but not yet submitted
 local RECENT_SECONDS = 30 -- how long a completed task stays visible
@@ -459,25 +461,25 @@ local function saveTaskTags(t, newTags)
 end
 
 -- Optimistically update + persist a task's due date. dateStr "YYYY-MM-DD" or nil.
-local function saveTaskDue(t, dateStr)
+local function saveTaskDue(t, dateStr, onFail)
 	t.due = dateStr and dateStr:gsub("-", "") or nil
 	render()
-	updateTask(t, "Due date save", function(ics) return setDue(ics, dateStr) end)
+	updateTask(t, "Due date save", function(ics) return setDue(ics, dateStr) end, onFail)
 end
 
 -- Optimistically update + persist a task's title.
-local function saveTaskTitle(t, text)
+local function saveTaskTitle(t, text, onFail)
 	t.summary = text
 	render()
-	updateTask(t, "Rename", function(ics) return setSummary(ics, text) end)
+	updateTask(t, "Rename", function(ics) return setSummary(ics, text) end, onFail)
 end
 
 -- Title and due date in a single write (two writes would race on the same ETag).
-local function saveTaskTitleAndDue(t, text, dateStr)
+local function saveTaskTitleAndDue(t, text, dateStr, onFail)
 	t.summary = text
 	t.due = dateStr and dateStr:gsub("-", "") or nil
 	render()
-	updateTask(t, "Save", function(ics) return setDue(setSummary(ics, text), dateStr) end)
+	updateTask(t, "Save", function(ics) return setDue(setSummary(ics, text), dateStr) end, onFail)
 end
 
 local function addTagTo(t, tag)
@@ -706,7 +708,7 @@ end
 
 -- Add a task: show it at once, PUT a new VTODO to a UID-derived URL, and let
 -- the next sync replace the temporary entry with the server's copy.
-local function addTask(value)
+local function addTask(value, onFail)
 	local text = ((value or ""):match("^%s*(.-)%s*$"))
 	if text == "" then return end
 	local dueYmd
@@ -715,10 +717,12 @@ local function addTask(value)
 	local calUrl = dav and dav.calUrl
 	if not calUrl then
 		noctalia.notify(APP, "Calendar URL not known yet — try again in a moment")
+		if onFail then onFail() end
 		return
 	end
 	if not isConfiguredServer(calUrl) then
 		noctalia.notify(APP, "Calendar URL is on a different server — not sending credentials")
+		if onFail then onFail() end
 		return
 	end
 	local u, p = auth()
@@ -758,8 +762,7 @@ local function addTask(value)
 	}, function(resp)
 		newTask.creating = false
 		if not (resp and resp.ok and (resp.status == 200 or resp.status == 201 or resp.status == 204)) then
-			noctalia.notify(APP, "Add failed: HTTP " .. tostring(resp and resp.status))
-			-- take the temporary entry back out
+			-- take the temporary entry back out first, so no phantom row flashes
 			local kept = {}
 			for _, x in ipairs(tasks) do
 				if x ~= newTask then kept[#kept + 1] = x end
@@ -767,7 +770,8 @@ local function addTask(value)
 			tasks = kept
 			rebuildVisible()
 			saveViewState() -- drop the temp href from the file too (AD-2)
-			render()
+			noctalia.notify(APP, "Add failed: HTTP " .. tostring(resp and resp.status))
+			if onFail then onFail() end -- recreates the composer with the draft (single render inside)
 		end
 		requestRefresh()
 	end)
@@ -831,20 +835,36 @@ end
 
 -- Validate and save a due-date text ("" clears the date).
 local function commitDue(t, text)
+	if t.creating then return false end -- temp task: never mutate; keep editor open with drafts intact
 	local ok, dateStr = parseDue(text)
 	if not ok then return false end
-	saveTaskDue(t, dateStr)
+	local prev = t.due
+	saveTaskDue(t, dateStr, function()
+		t.due = prev
+		dueDraft = { href = t.href, text = tostring(text or "") }
+		dueSeed = dueSeed + 1
+		render()
+	end)
 	return true
 end
 
 -- Validate and save a title. Unchanged titles are not written.
 local function commitTitle(t, text)
+	if t.creating then return false end -- temp task: never mutate; keep editor open with drafts intact
 	local s = ((text or ""):match("^%s*(.-)%s*$"))
 	if s == "" then
 		noctalia.notify(APP, "The title cannot be empty")
 		return false
 	end
-	if s ~= tostring(t.summary) then saveTaskTitle(t, s) end
+	if s ~= tostring(t.summary) then
+		local prev = t.summary
+		saveTaskTitle(t, s, function()
+			t.summary = prev
+			titleDraft = { href = t.href, text = tostring(s or "") }
+			titleSeed = titleSeed + 1
+			render()
+		end)
+	end
 	return true
 end
 
@@ -855,15 +875,14 @@ local function tagEditor(t)
 	children[#children + 1] = ui.row({ gap = 6, align = "center" }, {
 		ui.glyph({ name = "pencil", size = 14, color = "on_surface/0.6" }),
 		ui.input({
-			key = "title-" .. tostring(t.href), value = tostring(t.summary or ""),
+			key = "title-" .. tostring(t.href) .. "-" .. titleSeed, value = tostring((titleDraft and titleDraft.text) or t.summary or ""),
 			placeholder = "Task title", controlSize = "sm",
 			flexGrow = 1,
 			onChange = function(text)
 				titleDraft = { href = t.href, text = tostring(text or "") }
 			end,
 			onSubmit = function(val)
-				if commitTitle(t, val) then titleDraft = nil end
-				render()
+				if commitTitle(t, val) then render() end
 			end,
 		}),
 	})
@@ -933,7 +952,7 @@ local function tagEditor(t)
 	children[#children + 1] = ui.row({ gap = 6, align = "center" }, {
 		ui.glyph({ name = "calendar", size = 14, color = "on_surface/0.6" }),
 		ui.input({
-			key = "due-" .. tostring(t.href) .. "-" .. dueSeed, value = prefilled,
+			key = "due-" .. tostring(t.href) .. "-" .. dueSeed, value = tostring((dueDraft and dueDraft.text) or prefilled),
 			placeholder = "e.g. 31.10, fri, +3, 2w (empty clears)", controlSize = "sm",
 			flexGrow = 1,
 			-- remember the text only; no render() here, so typing is not disturbed
@@ -942,11 +961,7 @@ local function tagEditor(t)
 			end,
 			onSubmit = function(val)
 				-- on a format error keep what was typed, so it can be corrected
-				if commitDue(t, val) then
-					dueDraft = nil
-					dueSeed = dueSeed + 1
-					render()
-				end
+				if commitDue(t, val) then render() end
 			end,
 		}),
 	})
@@ -955,9 +970,16 @@ local function tagEditor(t)
 	local picks = {}
 	for _, c in ipairs(dueChips(todayNum())) do
 		picks[#picks + 1] = tagChip(c.label, function()
+			if t.creating then return end -- temp task: keep editor open with drafts intact
+			-- deliberate: chip click overrides any unsent typed due draft (the user chose the quick-date path)
 			dueDraft = nil
+			local prevDue = t.due
+			saveTaskDue(t, c.ymd, function()
+				t.due = prevDue
+				dueSeed = dueSeed + 1 -- re-create the field so it shows the restored value
+				render()
+			end)
 			dueSeed = dueSeed + 1
-			saveTaskDue(t, c.ymd)
 		end)
 	end
 	for i = 1, #picks, CHIPS_PER_ROW do
@@ -969,39 +991,46 @@ local function tagEditor(t)
 	children[#children + 1] = ui.button({
 		text = "Done", variant = "ghost",
 		onClick = function()
+			-- drafts live in titleDraft/dueDraft continuously; they are cleared by the `e`-toggle and on close — never discarded here
 			local tDraft, dDraft = titleDraft, dueDraft
-			titleDraft, dueDraft = nil, nil
-
 			-- what is pending for this task
 			local newTitle, newDue, hasDue = nil, nil, false
 			if tDraft and tDraft.href == t.href then
 				local s = (tDraft.text:match("^%s*(.-)%s*$"))
 				if s == "" then
 					noctalia.notify(APP, "The title cannot be empty")
-					titleDraft, dueDraft = tDraft, dDraft -- keep the editor open to fix it
-					return
+					return -- keep drafts intact; editor stays open
 				end
 				if s ~= tostring(t.summary) then newTitle = s end
 			end
 			if dDraft and dDraft.href == t.href and dDraft.text ~= prefilled then
 				local ok, dateStr = parseDue(dDraft.text)
 				if not ok then
-					titleDraft, dueDraft = tDraft, dDraft -- keep the editor open to fix it
-					return
+					return -- keep drafts intact; editor stays open
 				end
 				newDue, hasDue = dateStr, true
-				dueSeed = dueSeed + 1
 			end
 
+			if t.creating then return end -- temp task: keep editor open with drafts intact, no write attempt
+			local prevSummary, prevDue = t.summary, t.due
+			-- on write failure: restore prior values and re-open the editor — drafts are still live in titleDraft/dueDraft (prefilled into the inputs)
+			local function restore()
+				t.summary = prevSummary
+				t.due = prevDue
+				if editingTask == nil then editingTask = t end -- re-open only if the user left it closed
+				tagQuery = ""
+				render()
+			end
 			editingTask = nil
 			tagQuery = ""
 			if newTitle and hasDue then
-				saveTaskTitleAndDue(t, newTitle, newDue)
+				saveTaskTitleAndDue(t, newTitle, newDue, restore)
 			elseif newTitle then
-				saveTaskTitle(t, newTitle)
+				saveTaskTitle(t, newTitle, restore)
 			elseif hasDue then
-				saveTaskDue(t, newDue)
+				saveTaskDue(t, newDue, restore)
 			else
+				titleDraft, dueDraft = nil, nil -- nothing to save; close cleanly
 				render()
 			end
 		end,
@@ -1255,7 +1284,16 @@ function onKey(chord, pressed)
 end
 
 function onAddSubmit(value)
-	addTask(value)
+	local text = tostring(value or "")
+	if text == "" then return end
+	pendingComposerValue = nil -- clear any stale draft before the attempt
+	addTask(text, function()
+		-- write failed: recreate the composer with the same text so nothing is lost
+		pendingComposerValue = text
+		inputSeed = inputSeed + 1
+		composerFocusPending = true
+		render()
+	end)
 	inputSeed = inputSeed + 1 -- fresh key: host creates the composer focused once (stays put for next task)
 	composerFocusPending = true
 	render()
@@ -1405,7 +1443,7 @@ render = function()
 	local header = ui.row({ gap = 8, align = "center" }, headerChildren)
 
 	local input = ui.input({
-		key = "newtask-" .. inputSeed, value = "", focus = composerFocusPending or nil,
+		key = "newtask-" .. inputSeed, value = pendingComposerValue or "", focus = composerFocusPending or nil,
 		placeholder = "New task… (Enter to add; !fri = due Friday)", onSubmit = "onAddSubmit",
 	})
 
