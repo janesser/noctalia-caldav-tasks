@@ -1158,7 +1158,6 @@ local function focusComposer()
 	render()
 end
 
--- Selection across the whole task set (board includes done cards).
 local function selectedTaskAny()
 	if not selectedHref then return nil end
 	for _, t in ipairs(tasks or {}) do
@@ -1168,7 +1167,65 @@ local function selectedTaskAny()
 	return nil
 end
 
-function onKey(chord, pressed)
+-- Horizontal cursor move in board view: step to the nearest card in an adjacent lane,
+-- skipping empty lanes. No-op in list view and at edges; selection starts on the first card.
+local function moveLane(dir)
+	if viewMode ~= "board" then return end
+	local byLane = { ready = {}, in_progress = {}, done = {} }
+	for _, t in ipairs(boardFlat) do byLane[boardLaneOf(t)][#byLane[boardLaneOf(t)] + 1] = t end
+	local cur = selectedTaskAny()
+	if not cur then
+		for _, lane in ipairs(LANE_ORDER) do
+			if byLane[lane][1] then selectedHref = tostring(byLane[lane][1].href); render(); return end
+		end
+	return
+	end
+	local curLane = boardLaneOf(cur)
+	local curIdx = 0
+	for i, t in ipairs(byLane[curLane]) do if tostring(t.href) == tostring(cur.href) then curIdx = i break end end
+	local laneIdx = 1
+	for i, lane in ipairs(LANE_ORDER) do if lane == curLane then laneIdx = i break end end
+	laneIdx = laneIdx + dir
+	while laneIdx >= 1 and laneIdx <= #LANE_ORDER do
+		local list = byLane[LANE_ORDER[laneIdx]]
+		if #list > 0 then
+			local i = math.min(curIdx, #list)
+			selectedHref = tostring(list[i].href)
+			render()
+			return
+		end
+		laneIdx = laneIdx + dir
+	end
+end
+
+
+-- A ready card (open, not IN-PROCESS): no-op. A done/IN_PROGRESS card goes to NEEDS-ACTION.
+local function setReadyFromAny(ics)
+	return edit(ics, { "STATUS", "PERCENT-COMPLETION", "COMPLETED" }, { "STATUS:NEEDS-ACTION" })
+end
+
+-- An in-progress card (any prior state): one write to IN-PROCESS.
+local function setInProgressFromAny(ics)
+	return edit(ics, { "STATUS", "PERCENT-COMPLETION", "COMPLETED" }, { "STATUS:IN-PROCESS" })
+end
+
+
+-- Reopen a done task via the same single-write edit as the ready-drop path.
+local function reopenTaskByWrite(t)
+	local prevStatus = tostring(t.status or "")
+	local wasDone = t.done and true or false
+	t.done = false; t.status = "NEEDS-ACTION"
+	rebuildVisible(); render()
+	updateTask(t, "Reopen", setReadyFromAny, function()
+		-- write failed: restore prior state (incl. done/in_progress lanes)
+		t.status = prevStatus
+		t.done = wasDone
+		rebuildVisible(); render()
+	end)
+end
+
+function onKey(chordRaw, pressed)
+	local chord = tostring(chordRaw or ""):lower()
 	if not pressed then return end
 	if chord == "v" then onToggleView(); return end
 	if chord == "g" then focusComposer(); return end
@@ -1208,6 +1265,8 @@ function onKey(chord, pressed)
 		render()
 		return
 	end
+	if chord == "left" then moveLane(-1); return end
+	if chord == "right" then moveLane(1); return end
 	local navList = (viewMode == "board" and boardFlat or visible)
 	if chord == "up" or chord == "k" then
 		local idx = nil
@@ -1322,19 +1381,6 @@ local function boardCard(t)
 	})
 end
 
--- Reopen a done task via the same single-write edit as the ready-drop path.
-local function reopenTaskByWrite(t)
-	local prevStatus = tostring(t.status or "")
-	local wasDone = t.done and true or false
-	t.done = false; t.status = "NEEDS-ACTION"
-	rebuildVisible(); render()
-	updateTask(t, "Reopen", setReadyFromAny, function()
-		-- write failed: restore prior state (incl. done/in_progress lanes)
-		t.status = prevStatus
-		t.done = wasDone
-		rebuildVisible(); render()
-	end)
-end
 
 -- Lane drop: READY/IN_PROGRESS/DONE — one server write per move (AD-3).
 function onLaneDrop(payload, lane)
@@ -1355,16 +1401,6 @@ function onLaneDrop(payload, lane)
 			return
 		end
 	end
-end
-
--- A ready card (open, not IN-PROCESS): no-op. A done/IN_PROGRESS card goes to NEEDS-ACTION.
-local function setReadyFromAny(ics)
-	return edit(ics, { "STATUS", "PERCENT-COMPLETION", "COMPLETED" }, { "STATUS:NEEDS-ACTION" })
-end
-
--- An in-progress card (any prior state): one write to IN-PROCESS.
-local function setInProgressFromAny(ics)
-	return edit(ics, { "STATUS", "PERCENT-COMPLETION", "COMPLETED" }, { "STATUS:IN-PROCESS" })
 end
 
 local function renderBoardTree()
