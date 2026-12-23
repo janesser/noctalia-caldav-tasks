@@ -1280,7 +1280,11 @@ local function boardCard(t)
 	end
 	-- D-key pins the description as a third line (single card only; no placeholder when absent).
 	if desc ~= "" and pinnedDescription == tostring(t.href) then
-		kids[#kids + 1] = ui.label({ text = desc, fontSize = 9, color = "on_surface/0.75", maxLines = 2 })
+		kids[#kids + 1] = ui.row({
+			fill = "on_surface/0.08", radius = 4, paddingH = 6, paddingV = 3, align = "start",
+		}, {
+			ui.label({ text = desc, fontSize = 9, color = "on_surface/0.75", maxLines = 2, maxWidth = 155 }),
+		})
 	end
 	return ui.dragSource({
 		key = "board-" .. tostring(t.href or t.summary),
