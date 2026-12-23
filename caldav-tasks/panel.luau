@@ -56,9 +56,8 @@ local dueSeed = 0       -- bumped to re-create the due-date input
 local titleSeed = 0     -- bumped to re-create the title input
 local dueDraft = nil    -- {href, text}: due-date text typed but not yet submitted
 local titleDraft = nil  -- {href, text}: title text typed but not yet submitted
-local RECENT_SECONDS = 30 -- how long a completed task stays visible
-local recent = {}         -- href -> { task = <task>, at = <os.time() when completed> }
-local doneRows = {}       -- recently completed tasks, oldest first
+local dismissedDone = {}   -- hrefs of done rows hidden by clear-done (memory only)
+local doneRows = {}       -- currently shown done tasks (server state), dimmed, at the end
 
 
 local render -- forward declaration
@@ -209,11 +208,6 @@ local function setDone(ics)
 	})
 end
 
--- Undo of setDone: back to an open task.
-local function setReopen(ics)
-	return edit(ics, { "STATUS", "PERCENT-COMPLETION", "COMPLETED" }, { "STATUS:NEEDS-ACTION" })
-end
-
 -- Start/stop in-progress on the server.
 local function setInProgress(ics)
 	return edit(ics, { "STATUS" }, { "STATUS:IN-PROCESS" })
@@ -264,24 +258,6 @@ end
 
 -- ===== end of iCalendar helpers =====
 
--- Tick every second only while completed tasks are waiting to expire.
-local function updateTicks()
-	pcall(panel.setWantsSecondTicks, next(recent) ~= nil)
-end
-
--- Forget completed tasks whose time is up. Returns true if any was removed.
-local function pruneRecent()
-	local now = os.time()
-	local removed = false
-	for href, info in pairs(recent) do
-		if now - info.at >= RECENT_SECONDS then
-			recent[href] = nil
-			removed = true
-		end
-	end
-	return removed
-end
-
 local function setOrder(newHrefs)
 	localOrder = {}
 	for i, href in ipairs(newHrefs) do localOrder[tostring(href)] = i end
@@ -310,7 +286,6 @@ local function applyOrder(vis)
 end
 
 local function rebuildVisible()
-	pruneRecent()
 	if pendingOrder then
 		-- restore deferred order once tasks are known: drop unknown hrefs, renumber, rewrite file (AD-2)
 		local live = {}
@@ -327,27 +302,22 @@ local function rebuildVisible()
 	pruneOrder()
 	visible = {}
 	doneRows = {}
-	local byHref = {}
 	for _, t in ipairs(tasks) do
-		byHref[t.href] = t
-		if not t.done and not recent[t.href] then
+		if t.done then
+			if not dismissedDone[tostring(t.href)] then doneRows[#doneRows + 1] = t end
+		else
 			visible[#visible + 1] = t
 		end
 	end
 	visible = applyOrder(visible)
-	local entries = {}
-	for href, info in pairs(recent) do
-		entries[#entries + 1] = { task = byHref[href] or info.task, at = info.at }
+	-- forget dismissals for tasks that are open again (e.g. reopened via status cycle)
+	for href in pairs(dismissedDone) do
+		local still = false
+		for _, t in ipairs(tasks) do
+			if tostring(t.href) == href and t.done then still = true break end
+		end
+		if not still then dismissedDone[href] = nil end
 	end
-	table.sort(entries, function(a, b)
-		if a.at ~= b.at then return a.at < b.at end
-		return tostring(a.task.href) < tostring(b.task.href)
-	end)
-	for _, e in ipairs(entries) do
-		e.task.done = true
-		doneRows[#doneRows + 1] = e.task
-	end
-	updateTicks()
 end
 
 local function taskHasTag(t, tag)
@@ -504,7 +474,6 @@ local function completeTask(t)
 	if not t or t.done then return end
 
 	t.done = true
-	recent[t.href] = { task = t, at = os.time() }
 	editingTask = nil
 	tagQuery = ""
 	rebuildVisible()
@@ -512,30 +481,12 @@ local function completeTask(t)
 
 	updateTask(t, "Complete", setDone, function()
 		-- the write failed: it is not completed after all
-		recent[t.href] = nil
 		t.done = false
 		rebuildVisible()
 		render()
 	end)
 end
 
--- Reopen a task that was completed a moment ago.
-local function undoComplete(t)
-	local entry = recent[t.href]
-	if not entry then return end
-	recent[t.href] = nil
-	t.done = false
-	rebuildVisible()
-	render()
-	updateTask(t, "Undo", setReopen, function()
-		-- write failed: restore the display window and local state
-		entry.task = t
-		recent[t.href] = entry
-		t.done = true
-		rebuildVisible()
-		render()
-	end)
-end
 
 -- [dates:begin]
 -- Dates. A day number (days since 1970-01-01) turns date arithmetic into plain
@@ -1099,7 +1050,7 @@ local function taskRow(task)
 end
 
 
--- A recently completed task: dimmed, with an undo arrow instead of the circle.
+-- A completed task: dimmed at the end of the list with a "Done" marker (no timer, no Undo).
 local function doneRow(task)
 	local selected = (selectedHref ~= nil and tostring(task.href) == tostring(selectedHref))
 	return ui.row({
@@ -1112,11 +1063,8 @@ local function doneRow(task)
 	}, {
 		selectionBar(selected),
 		ui.row({ gap = 8, align = "center", flexGrow = 1 }, {
-			ui.button({
-				glyph = "arrow-back-up", variant = "ghost", tooltip = "Undo",
-				onClick = function() undoComplete(task) end,
-			}),
 			ui.label({ text = tostring(task.summary), maxLines = 1, flexGrow = 1 }),
+			ui.label({ text = "Done", fontSize = 9, color = "on_surface/0.55", fontWeight = "bold" }),
 		}),
 	})
 end
@@ -1126,7 +1074,7 @@ function onRefreshClicked() requestRefresh() end
 -- Clear all recently completed tasks from the panel immediately (local-only;
 -- done rows are a display window, not server state).
 local function clearDoneRows()
-	for href in pairs(recent) do recent[href] = nil end
+	for _, t in ipairs(doneRows) do dismissedDone[tostring(t.href)] = true end
 	rebuildVisible()
 	render()
 end
@@ -1193,13 +1141,13 @@ function onKey(chord, pressed)
 	if not pressed then return end
 	if chord == "v" then onToggleView(); return end
 	if chord == "g" then focusComposer(); return end
+	if chord == "c" then if viewMode == "list" then clearDoneRows() end; return end
 	-- Tab/Shift-Tab: status cycle READY → IN_PROGRESS → DONE → READY (both views, wraps at the end).
 	if chord == "tab" or chord == "shift+tab" then
 		local t = selectedTaskAny()
 		if not t then return end
 		if t.done then
-			-- DONE → READY (wrap): reopen via the existing path; a recently completed task goes back through undoComplete so its display window is cleared too.
-			if recent[tostring(t.href)] then undoComplete(t) else reopenTaskByWrite(t) end
+			reopenTaskByWrite(t) -- DONE → READY (wrap): reopen via the existing path
 		elsif tostring(t.status or "") == "IN-PROCESS" then
 			completeTask(t) -- IN_PROGRESS → DONE (existing write path; rolls back on failure)
 		else
@@ -1506,23 +1454,15 @@ end
 
 function onOpen(_context)
 	local ok, err = pcall(function()
-		rebuildVisible() -- also drops expired entries and restarts the ticks if needed
+		rebuildVisible()
 		render()
 	end)
 	if not ok then report("onOpen-render", err) end
 	requestRefresh()
 end
 
--- Called every second while completed tasks are waiting to expire.
-function update()
-	if pruneRecent() then
-		rebuildVisible()
-		render()
-	end
-	if next(recent) == nil then
-		pcall(panel.setWantsSecondTicks, false)
-	end
-end
+-- (no second-tick work: done rows are derived from server state, not a timed window)
+function update() end
 
 noctalia.state.watch("tasks", function(value)
 	local ok, err = pcall(function()
