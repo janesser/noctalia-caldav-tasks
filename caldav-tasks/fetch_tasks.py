@@ -359,6 +359,7 @@ def fetch_tasks(client, cal_url):
         p = parse_vtodo(data)
         first = lambda name: (p.get(name) or [None])[0]
         summary = ical_text(first("SUMMARY") or "").replace("\n", " ").strip()
+        description = ical_text(first("DESCRIPTION") or "").replace("\n", " ").strip()
         status = (first("STATUS") or "").strip().upper()
         tags = []
         for value in p.get("CATEGORIES", []):
@@ -375,6 +376,7 @@ def fetch_tasks(client, cal_url):
             "done": status in ("COMPLETED", "CANCELLED"),
             "tags": tags,
             "due": due,
+            "description": description,
         })
     tasks.sort(key=lambda t: (t["done"], not t["due"], (t["due"] or "")[:8], t["summary"].lower()))
     return tasks, skipped

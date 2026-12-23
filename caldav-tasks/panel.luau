@@ -47,6 +47,7 @@ local function loadViewState()
 end
 local boardFlat = {} -- cards in flat lane order, rebuilt each board render (onKey uses it)
 local selectedHref = nil -- keyboard selection: single href (AD-5, memory only)
+local pinnedDescription = nil -- href of the board card whose description line is pinned (D key)
 local composerFocusPending = false -- set before a render that must grab composer focus once
 local tagQuery = ""     -- current text in the tag filter input
 local tagSeed = 0       -- bumped to re-create (clear) the tag input
@@ -518,12 +519,20 @@ end
 
 -- Reopen a task that was completed a moment ago.
 local function undoComplete(t)
-	if not recent[t.href] then return end
+	local entry = recent[t.href]
+	if not entry then return end
 	recent[t.href] = nil
 	t.done = false
 	rebuildVisible()
 	render()
-	updateTask(t, "Undo", setReopen)
+	updateTask(t, "Undo", setReopen, function()
+		-- write failed: restore the display window and local state
+		entry.task = t
+		recent[t.href] = entry
+		t.done = true
+		rebuildVisible()
+		render()
+	end)
 end
 
 -- [dates:begin]
@@ -1155,6 +1164,42 @@ function onKey(chord, pressed)
 	if not pressed then return end
 	if chord == "v" then onToggleView(); return end
 	if chord == "g" then focusComposer(); return end
+	-- Tab/Shift-Tab: status cycle READY → IN_PROGRESS → DONE → READY (both views, wraps at the end).
+	if chord == "tab" or chord == "shift+tab" then
+		local t = selectedTaskAny()
+		if not t then return end
+		if t.done then
+			-- DONE → READY (wrap): reopen via the existing path; a recently completed task goes back through undoComplete so its display window is cleared too.
+			if recent[tostring(t.href)] then undoComplete(t) else reopenTaskByWrite(t) end
+		elsif tostring(t.status or "") == "IN-PROCESS" then
+			completeTask(t) -- IN_PROGRESS → DONE (existing write path; rolls back on failure)
+		else
+			if t.creating then return end -- temp task: never optimistically mutate
+			-- READY → IN_PROGRESS (existing lane-drop write pattern, rolled back on failure)
+			local prevStatus = tostring(t.status or "")
+			t.done = false; t.status = "IN-PROCESS"
+			rebuildVisible(); render()
+			updateTask(t, "Start in progress", setInProgressFromAny, function()
+				t.status = prevStatus
+				rebuildVisible(); render()
+			end)
+		end
+		return
+	end
+	-- D: pin/unpin the selected board card's inline description line (no-op elsewhere / when absent).
+	if chord == "d" then
+		if viewMode ~= "board" then return end
+		local t = selectedTaskAny()
+		if not t then return end
+		local href = tostring(t.href)
+		if tostring(t.description or "") == "" then
+			pinnedDescription = nil -- never an empty placeholder
+		else
+			pinnedDescription = (pinnedDescription == href) and nil or href
+		end
+		render()
+		return
+	end
 	local navList = (viewMode == "board" and boardFlat or visible)
 	if chord == "up" or chord == "k" then
 		local idx = nil
@@ -1220,6 +1265,7 @@ end
 -- Board card: text only (no buttons) — drag&drop and bindings move tasks.
 local function boardCard(t)
 	local selected = (selectedHref ~= nil and tostring(t.href) == tostring(selectedHref))
+	local desc = tostring(t.description or "")
 	local tags = t.tags or {}
 	local dueText, overdue = dueInfo(t.due)
 	local metaParts = {}
@@ -1238,6 +1284,10 @@ local function boardCard(t)
 	if meta ~= "" then
 		kids[#kids + 1] = ui.label({ text = meta, fontSize = 9, color = "on_surface/0.75", maxLines = 1 })
 	end
+	-- D-key pins the description as a third line (single card only; no placeholder when absent).
+	if desc ~= "" and pinnedDescription == tostring(t.href) then
+		kids[#kids + 1] = ui.label({ text = desc, fontSize = 9, color = "on_surface/0.75", maxLines = 2 })
+	end
 	return ui.dragSource({
 		key = "board-" .. tostring(t.href or t.summary),
 		dragType = "task", payload = tostring(t.href or t.summary),
@@ -1245,7 +1295,7 @@ local function boardCard(t)
 		radius = selected and 3 or nil, fill = selected and "on_surface/0.12" or nil,
 		opacity = t.done and 0.5 or nil,
 	}, {
-		ui.row({ gap = 6, align = "stretch" }, {
+		ui.row({ gap = 6, align = "stretch", tooltip = desc ~= "" and desc or nil }, {
 			selectionBar(selected),
 			ui.column({ gap = 2, flexGrow = 1 }, kids),
 		}),
@@ -1254,9 +1304,16 @@ end
 
 -- Reopen a done task via the same single-write edit as the ready-drop path.
 local function reopenTaskByWrite(t)
+	local prevStatus = tostring(t.status or "")
+	local wasDone = t.done and true or false
 	t.done = false; t.status = "NEEDS-ACTION"
 	rebuildVisible(); render()
-	updateTask(t, "Reopen", setReadyFromAny)
+	updateTask(t, "Reopen", setReadyFromAny, function()
+		-- write failed: restore prior state (incl. done/in_progress lanes)
+		t.status = prevStatus
+		t.done = wasDone
+		rebuildVisible(); render()
+	end)
 end
 
 -- Lane drop: READY/IN_PROGRESS/DONE — one server write per move (AD-3).
