@@ -1266,7 +1266,7 @@ local function boardCard(t)
 	local tags = t.tags or {}
 	local dueText, overdue = dueInfo(t.due)
 	local kids = {
-		ui.label({ text = tostring(t.summary or ""), fontSize = 12, fontWeight = "bold", maxLines = 2 }),
+		ui.label({ text = tostring(t.summary or ""), fontSize = 12, fontWeight = "bold", maxLines = 2, maxWidth = 165 }),
 	}
 	-- meta row: done marker + due chip + tag chips
 	local metaRow = {}
