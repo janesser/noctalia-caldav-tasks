@@ -1008,12 +1008,22 @@ end
 -- Selection cursor bar: thin accent strip on the left of the selected row/card (DESIGN:
 -- selection_bar = accent; never fill alone). An invisible 3px slot stays in layout when
 -- unselected so rows do not jump between selection changes.
+local hoverDirty = false
 local function hoverSet(href, state)
 	local on = (state == "true" or state == true)
 	if on then
-		if hoveredHref ~= href then hoveredHref = href; render() end
+		if hoveredHref ~= href then hoveredHref = href; hoverDirty = true; panel.setNeedsFrameTick(true) end
 	else
-		if hoveredHref == href then hoveredHref = nil; render() end
+		if hoveredHref == href then hoveredHref = nil; hoverDirty = true; panel.setNeedsFrameTick(true) end
+	end
+end
+
+-- Coalesced re-render: a hover enter/leave only flags dirty, the next frame does the work.
+function onFrameTick()
+	if hoverDirty then
+		hoverDirty = false
+		render()
+		panel.setNeedsFrameTick(false)
 	end
 end
 
@@ -1257,14 +1267,11 @@ function onKey(chordRaw, pressed)
 		local t = selectedTaskAny()
 		if not t then return end
 		local href = tostring(t.href)
-		if tostring(t.description or "") == "" then
-			pinnedDescription = nil -- never an empty placeholder
-		else
-			if pinnedDescription == href then
-				pinnedDescription = nil
-			else
-				pinnedDescription = href
-			end
+		if pinnedDescription ~= nil then
+			-- any D press while a description is shown retracts it (revert to normal)
+			pinnedDescription = nil
+		elseif tostring(t.description or "") ~= "" then
+			pinnedDescription = href
 		end
 		render()
 		return
@@ -1350,12 +1357,9 @@ local function boardCard(t)
 	local dueText, overdue = dueInfo(t.due)
 	local kids = {}
 	-- title line: done marker (check) in front of the text on the same line
-	local titleKids = {}
-	if t.done then
-		titleKids[#titleKids + 1] = ui.glyph({ name = "check", size = 11, color = "tertiary" })
-	end
-	titleKids[#titleKids + 1] = ui.label({ text = tostring(t.summary or ""), fontSize = 12, fontWeight = "bold", maxLines = 2, maxWidth = 150 })
-	kids[#kids + 1] = ui.row({ gap = 5, align = "start" }, titleKids)
+	local titleText = tostring(t.summary or "")
+	if t.done then titleText = "✓ " .. titleText end
+	kids[#kids + 1] = ui.label({ text = titleText, fontSize = 12, fontWeight = "bold", maxLines = 2, maxWidth = 165 })
 	-- meta row: due chip + tag chips
 	local metaRow = {}
 	if dueText then metaRow[#metaRow + 1] = dueChip(dueText, overdue) end
