@@ -743,6 +743,20 @@ local function tagChip(tag, onClick)
 	})
 end
 
+-- Due-date capsule (mirrors tagChip; overdue gets the primary accent + "!" marker).
+local function dueChip(text, overdue)
+	return ui.row({
+		fill = "on_surface/0.08",
+		radius = 999,
+		paddingH = 8,
+		paddingV = 3,
+		align = "center",
+	}, {
+		ui.glyph({ name = "calendar", size = 10, color = overdue and "primary" or "on_surface/0.6" }),
+		ui.label({ text = (overdue and "! " or "") .. tostring(text), fontSize = 9, color = overdue and "primary" or "on_surface/0.7" }),
+	})
+end
+
 local MONTHS = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" }
 
 local function dueInfo(raw)
@@ -1007,18 +1021,14 @@ local function taskRow(task)
 			previewAncestor = 1, liftFromLayout = true, width = 24, height = 24,
 		}, { ui.glyph({ name = "menu-2", size = 14, color = "on_surface/0.6" }) }),
 		ui.button({ glyph = "circle", variant = "ghost", onClick = function() completeTask(task) end }),
-		ui.label({ text = tostring(task.summary), maxLines = 1, flexGrow = 1 }),
+		ui.label({ text = tostring(task.summary), fontSize = 12, maxLines = 1, flexGrow = 1 }),
 	}
 	for i = 1, math.min(#tags, 2) do
 		children[#children + 1] = tagChip(tags[i])
 	end
 	local dueText, overdue = dueInfo(task.due)
 	if dueText then
-		children[#children + 1] = ui.label({
-			text = overdue and ("! " .. dueText) or dueText,
-			fontSize = 10,
-			color = overdue and "primary" or "on_surface/0.6",
-		})
+		children[#children + 1] = dueChip(dueText, overdue)
 	end
 	local active = (editingTask == task)
 	children[#children + 1] = ui.button({
@@ -1063,7 +1073,8 @@ local function doneRow(task)
 	}, {
 		selectionBar(selected),
 		ui.row({ gap = 8, align = "center", flexGrow = 1 }, {
-			ui.label({ text = tostring(task.summary), maxLines = 1, flexGrow = 1 }),
+			ui.glyph({ name = "check", size = 12, color = "tertiary" }),
+			ui.label({ text = tostring(task.summary), fontSize = 11, maxLines = 1, flexGrow = 1 }),
 			ui.label({ text = "Done", fontSize = 9, color = "on_surface/0.55", fontWeight = "bold" }),
 		}),
 	})
@@ -1254,21 +1265,18 @@ local function boardCard(t)
 	local desc = tostring(t.description or "")
 	local tags = t.tags or {}
 	local dueText, overdue = dueInfo(t.due)
-	local metaParts = {}
-	if dueText then
-		metaParts[#metaParts + 1] = (overdue and "! " or "") .. dueText
-	end
-	if #tags > 0 then
-		local tagList = {}
-		for i = 1, math.min(#tags, 2) do tagList[#tagList + 1] = tostring(tags[i]) end
-		metaParts[#metaParts + 1] = table.concat(tagList, ", ")
-	end
-	local meta = table.concat(metaParts, " · ")
 	local kids = {
-		ui.label({ text = tostring(t.summary or ""), fontSize = 10, fontWeight = "bold", maxLines = 1 }),
+		ui.label({ text = tostring(t.summary or ""), fontSize = 12, fontWeight = "bold", maxLines = 2 }),
 	}
-	if meta ~= "" then
-		kids[#kids + 1] = ui.label({ text = meta, fontSize = 9, color = "on_surface/0.75", maxLines = 1 })
+	-- meta row: done marker + due chip + tag chips
+	local metaRow = {}
+	if t.done then
+		metaRow[#metaRow + 1] = ui.glyph({ name = "check", size = 11, color = "tertiary" })
+	end
+	if dueText then metaRow[#metaRow + 1] = dueChip(dueText, overdue) end
+	for i = 1, math.min(#tags, 2) do metaRow[#metaRow + 1] = tagChip(tags[i]) end
+	if #metaRow > 0 then
+		kids[#kids + 1] = ui.row({ gap = 4, align = "center" }, metaRow)
 	end
 	-- D-key pins the description as a third line (single card only; no placeholder when absent).
 	if desc ~= "" and pinnedDescription == tostring(t.href) then
@@ -1357,7 +1365,7 @@ local function renderBoardTree()
 				key = "lane-" .. lane, accepts = { "task" }, value = lane, onDrop = "onLaneDrop",
 				direction = "column", gap = 3, paddingV = 2, radius = 4,
 			}, {
-				ui.label({ text = LANE_LABELS[lane] .. " (" .. #cards .. ")", fontSize = 9, color = LANE_TOKENS[lane], fontWeight = "bold" }),
+				ui.label({ text = LANE_LABELS[lane] .. " (" .. #cards .. ")", fontSize = 10, color = LANE_TOKENS[lane], fontWeight = "bold" }),
 				ui.column({ gap = 3 }, cardChildren),
 			}),
 		})
