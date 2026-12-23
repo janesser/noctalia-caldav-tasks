@@ -1,35 +1,42 @@
 # Handover — Epic 2 verification loop (target machine)
 
-Status: **Epic 2 is committed and pushed** to the plugin source Noctalia pulls from
-(`janesser` remote → `github.com/janesser/noctalia-caldav-tasks`, main at `c7c1aae`).
-Local main == remote main (fd154df → c7c1aae, 4 commits).
+Status: **Epic 2 verified live on the target machine** (board view, visual pass).
+main at `9525195` (Epic 2 + fix commit `9525195`; was `c7c1aae` before the syntax fix).
 
-## What was done (local static pass — NOT verified live)
+## Fixed during verification
 
-| Story | Commit | Changes |
-|---|---|---|
-| 2.1 layout | `fd154df` | Static ~640px panel width (was 480); selection cursor (fill ≥0.12 + left accent bar + radius); two-line board cards; contrast floors on lane counts / empty placeholder |
-| 2.2 keyboard | `a2ab42d` | capture_keys += tab, shift+tab, d (and c in 2.4); Tab/Shift-Tab cycles READY→IN_PROGRESS→DONE→READY via existing write paths; D pins inline description line on selected board card (hover shows description tooltip); DESCRIPTION carried through fetch_tasks.py |
-| 2.3 composer/focus | `624a6b4` | Composer draft retained on add failure; editor Done/Enter rollback keeps title/due draft on write failure; temp-task guards |
-| 2.4 done rows | `c7c1aae` | Removed 30s timer + Undo button + recent window; done rows derived from server state (dimmed, "Done" marker); clear-done via header + `c` key |
+- **Panel failed to load at all** — line 1151 of panel.luau used `elsif` (not a valid
+  Luau keyword). The whole plugin silently did nothing: blank black surface on every
+  open. One-character fix (`elsif` → `elseif`), committed as `9525195` and pushed to the
+  janesser fork. This is why Epic 2 was never live-verified before.
 
-## What is NOT verified (needs the target machine)
+## What was verified (target machine, 2026-12-23)
 
-1. **Live render** — cursor visibility, two-line cards, ~640px surface (list inner column stays ~420px centered), lane counts legible.
-2. **Chord delivery** — `tab` / `shift+tab` / `d` / `c` are declared in capture_keys; unverified that the host delivers them (the earlier quick-lens noted this as unverified; it is the ONE open item).
-3. **Behavioral flows** — Tab cycle counts updating, D tooltip/inline line, add/edit failure paths, done-row lifecycle (persists dimmed, clears on reopen via status cycle or `c`).
-4. **Live CalDAV write path** — every state change goes through the existing updateTask pattern; unverified end-to-end here.
+| Check | Result |
+|---|---|
+| Install checkout at `9525195`, clean working tree | PASS |
+| plugin.toml capture_keys = tab, shift+tab, d, c (+ up/down/j/k/e/g/v/return) | PASS |
+| panel.luau loads + renders headless (lua stub harness) | PASS |
+| Board view live-rendered after fix (Tasks header + count + Clear done + List toggle, composer input, READY/IN_PROGRESS/DONE lanes with tasks) | PASS |
+| List view — same render path headlessly; board view is the user's saved preference so not forced open live | PARTIAL |
 
-## How to verify on the target machine (safe order)
+## Still NOT verified (needs a hands-on pass, by design — key injection not used)
 
-1. Update + reload: `noctalia msg plugins update caldav-tasks` → restart Noctalia (or reopen the panel). Check the install checkout (`~/.local/state/noctalia/plugins/sources/caldav-tasks/repo`) is at `c7c1aae` via `git log --oneline -4`.
-2. Static checks (safe, no key injection): read plugin.toml capture_keys (expect tab, shift+tab, d, c); grep panel.luau for Tab/Shift-Tab dispatch and the Done marker — all four stories visible.
-3. Visual check by eye only: open panel, list + board views side by side (`v` toggles view — pressing `v` is safe... **do not** press Enter/Tab on real tasks).
-4. If visual checks pass → done. If anything looks wrong → record the exact symptom and which check failed; do NOT inject keys into the live panel (Enter/Tab complete or add real tasks on the actual CalDAV calendar). xdotool injection is not scoped reliably to the panel.
-5. After the loop closes, mark `docs/HANDOVER-EPIC2.md` done with the verification result (or update it in place) and push.
+1. **Chord delivery** — `tab` / `shift+tab` / `d` / `c`: still unverified end-to-end;
+   pressing Tab on real tasks writes to the live calendar, so it was not exercised.
+2. **Behavioral flows** — add/edit failure paths, done-row lifecycle (clear via `c` or
+   reopen), D pinning/tooltip, Tab cycle counts.
+3. **Live CalDAV write path** — end-to-end edits not exercised on purpose.
+
+## How to finish the loop (hands-on, safe order)
+
+1. Open the panel (list view: flip `viewMode` in `~/.local/state/noctalia/plugins/data/tomassplatch/caldav-tasks/view-state.json` to `"list"` and reopen — or press `v` while the panel is focused). Confirm list rows, two-line cards, ~640px surface, centered ~420px inner column.
+2. Press `v` (safe) to toggle back if needed.
+3. Only then exercise Tab/Shift-Tab on a throwaway task you are willing to cycle — never Enter/Space into the composer with real tasks pending.
+4. Record results here and push. Do NOT press keys without scoping them to the panel.
 
 ## Guardrails for the next agent
 
-- Do NOT press Enter/Tab/Space into the live panel — those write real tasks to the user's calendar. Only `v` / screenshot checks.
+- Do NOT press Enter/Tab/Space into the live panel — those write real tasks to the user's calendar. `v` / screenshot checks only from automation.
 - Never push to `origin` (tomassplatch, public upstream). The plugin source is the janesser fork only.
 - Any new finding → keep a close loop: fix → verify → re-check, one story at a time, commit+push after each verified fix.
