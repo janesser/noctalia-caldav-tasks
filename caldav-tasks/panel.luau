@@ -48,6 +48,7 @@ local function loadViewState()
 end
 local boardFlat = {} -- cards in flat lane order, rebuilt each board render (onKey uses it)
 local selectedHref = nil -- keyboard selection: single href (AD-5, memory only)
+local hoveredHref = nil -- pointer-hovered item (board card / list row); retracts on leave and panel close
 local pinnedDescription = nil -- href of the board card whose description line is pinned (D key)
 local composerFocusPending = false -- set before a render that must grab composer focus once
 local tagQuery = ""     -- current text in the tag filter input
@@ -1007,6 +1008,21 @@ end
 -- Selection cursor bar: thin accent strip on the left of the selected row/card (DESIGN:
 -- selection_bar = accent; never fill alone). An invisible 3px slot stays in layout when
 -- unselected so rows do not jump between selection changes.
+local function hoverSet(href, state)
+	local on = (state == "true" or state == true)
+	if on then
+		if hoveredHref ~= href then hoveredHref = href; render() end
+	else
+		if hoveredHref == href then hoveredHref = nil; render() end
+	end
+end
+
+local function cardFill(selected, hovered)
+	if selected then return "on_surface/0.12" end
+	if hovered then return "on_surface/0.09" end
+	return nil
+end
+
 local function selectionBar(selected)
 	return ui.box({ width = 3, fill = selected and "primary" or nil })
 end
@@ -1045,13 +1061,15 @@ local function taskRow(task)
 			render()
 		end,
 	})
-	local selected = (selectedHref ~= nil and tostring(task.href) == tostring(selectedHref))
+	local href = tostring(task.href or task.summary)
+	local selected = (selectedHref ~= nil and href == tostring(selectedHref))
 	return ui.row({
-		key = "task-" .. tostring(task.href or task.summary),
+		key = "task-" .. href,
 		gap = 6,
 		align = "stretch",
-		fill = selected and "on_surface/0.12" or nil,
+		fill = cardFill(selected, hoveredHref == href) or "on_surface/0.05",
 		radius = selected and 4 or nil,
+		onHover = function(state) hoverSet(href, state) end,
 		tooltip = (#tags > 0) and table.concat(tags, ", ") or nil,
 	}, {
 		selectionBar(selected),
@@ -1062,14 +1080,16 @@ end
 
 -- A completed task: dimmed at the end of the list with a "Done" marker (no timer, no Undo).
 local function doneRow(task)
-	local selected = (selectedHref ~= nil and tostring(task.href) == tostring(selectedHref))
+	local href = tostring(task.href or task.summary)
+	local selected = (selectedHref ~= nil and href == tostring(selectedHref))
 	return ui.row({
-		key = "done-" .. tostring(task.href or task.summary),
+		key = "done-" .. href,
 		gap = 6,
 		align = "stretch",
 		opacity = 0.45,
-		fill = selected and "on_surface/0.12" or nil,
+		fill = cardFill(selected, hoveredHref == href) or "on_surface/0.05",
 		radius = selected and 4 or nil,
+		onHover = function(state) hoverSet(href, state) end,
 	}, {
 		selectionBar(selected),
 		ui.row({ gap = 8, align = "center", flexGrow = 1 }, {
@@ -1286,15 +1306,16 @@ local function boardCard(t)
 			ui.label({ text = desc, fontSize = 9, color = "on_surface/0.75", maxLines = 2, maxWidth = 155 }),
 		})
 	end
+	local href = tostring(t.href or t.summary)
 	return ui.dragSource({
-		key = "board-" .. tostring(t.href or t.summary),
-		dragType = "task", payload = tostring(t.href or t.summary),
-		previewAncestor = 0, grabCursor = true,
+		key = "board-" .. href,
+		dragType = "task", payload = href,
+		previewAncestor = 0, grabCursor = false,
 		paddingH = 8, paddingV = 6, radius = 4,
-		fill = selected and "on_surface/0.12" or "on_surface/0.05",
+		fill = cardFill(selected, hoveredHref == href) or "on_surface/0.05",
 		opacity = t.done and 0.5 or nil,
 	}, {
-		ui.row({ gap = 6, align = "stretch", tooltip = desc ~= "" and desc or nil }, {
+		ui.row({ gap = 6, align = "stretch", tooltip = desc ~= "" and desc or nil, onHover = function(state) hoverSet(href, state) end }, {
 			selectionBar(selected),
 			ui.column({ gap = 2, flexGrow = 1 }, kids),
 		}),
@@ -1463,6 +1484,11 @@ render = function()
 		}))
 	end
 	composerFocusPending = false
+end
+
+function onClose()
+	hoveredHref = nil
+	selectedHref = nil
 end
 
 function onOpen(_context)
