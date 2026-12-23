@@ -808,6 +808,8 @@ end
 
 local LANE_ORDER = { "ready", "in_progress", "done" }
 local LANE_LABELS = { ready = "READY", in_progress = "IN_PROGRESS", done = "DONE" }
+-- Lane status tokens (Story 2.1 gate mapping — see plan Implementation Notes).
+local LANE_TOKENS = { ready = "on_surface/0.6", in_progress = "primary", done = "tertiary" }
 
 -- Read a due-date text; tells the user and returns false if it is not a date.
 local function parseDue(text)
@@ -999,6 +1001,13 @@ local function tagEditor(t)
 	return ui.column({ gap = 6, padding = 8, paddingLeft = 40 }, children)
 end
 
+-- Selection cursor bar: thin accent strip on the left of the selected row/card (DESIGN:
+-- selection_bar = accent; never fill alone). An invisible 3px slot stays in layout when
+-- unselected so rows do not jump between selection changes.
+local function selectionBar(selected)
+	return ui.box({ width = 3, fill = selected and "primary" or nil })
+end
+
 -- One task row: circle completes, pencil toggles the editor, due date next to tags.
 local function taskRow(task)
 	local tags = task.tags or {}
@@ -1040,28 +1049,37 @@ local function taskRow(task)
 	local selected = (selectedHref ~= nil and tostring(task.href) == tostring(selectedHref))
 	return ui.row({
 		key = "task-" .. tostring(task.href or task.summary),
-		gap = 8,
-		align = "center",
-		fill = selected and "on_surface/0.08" or nil,
+		gap = 6,
+		align = "stretch",
+		fill = selected and "on_surface/0.12" or nil,
 		radius = selected and 4 or nil,
 		tooltip = (#tags > 0) and table.concat(tags, ", ") or nil,
-	}, children)
+	}, {
+		selectionBar(selected),
+		ui.row({ gap = 8, align = "center", flexGrow = 1 }, children),
+	})
 end
 
 
 -- A recently completed task: dimmed, with an undo arrow instead of the circle.
 local function doneRow(task)
+	local selected = (selectedHref ~= nil and tostring(task.href) == tostring(selectedHref))
 	return ui.row({
 		key = "done-" .. tostring(task.href or task.summary),
-		gap = 8,
-		align = "center",
+		gap = 6,
+		align = "stretch",
 		opacity = 0.45,
+		fill = selected and "on_surface/0.12" or nil,
+		radius = selected and 4 or nil,
 	}, {
-		ui.button({
-			glyph = "arrow-back-up", variant = "ghost", tooltip = "Undo",
-			onClick = function() undoComplete(task) end,
+		selectionBar(selected),
+		ui.row({ gap = 8, align = "center", flexGrow = 1 }, {
+			ui.button({
+				glyph = "arrow-back-up", variant = "ghost", tooltip = "Undo",
+				onClick = function() undoComplete(task) end,
+			}),
+			ui.label({ text = tostring(task.summary), maxLines = 1, flexGrow = 1 }),
 		}),
-		ui.label({ text = tostring(task.summary), maxLines = 1, flexGrow = 1 }),
 	})
 end
 
@@ -1202,13 +1220,36 @@ end
 -- Board card: text only (no buttons) — drag&drop and bindings move tasks.
 local function boardCard(t)
 	local selected = (selectedHref ~= nil and tostring(t.href) == tostring(selectedHref))
+	local tags = t.tags or {}
+	local dueText, overdue = dueInfo(t.due)
+	local metaParts = {}
+	if dueText then
+		metaParts[#metaParts + 1] = (overdue and "! " or "") .. dueText
+	end
+	if #tags > 0 then
+		local tagList = {}
+		for i = 1, math.min(#tags, 2) do tagList[#tagList + 1] = tostring(tags[i]) end
+		metaParts[#metaParts + 1] = table.concat(tagList, ", ")
+	end
+	local meta = table.concat(metaParts, " · ")
+	local kids = {
+		ui.label({ text = tostring(t.summary or ""), fontSize = 10, fontWeight = "bold", maxLines = 1 }),
+	}
+	if meta ~= "" then
+		kids[#kids + 1] = ui.label({ text = meta, fontSize = 9, color = "on_surface/0.75", maxLines = 1 })
+	end
 	return ui.dragSource({
 		key = "board-" .. tostring(t.href or t.summary),
 		dragType = "task", payload = tostring(t.href or t.summary),
 		previewAncestor = 0, grabCursor = true,
-		radius = selected and 3 or nil, fill = selected and "on_surface/0.08" or nil,
+		radius = selected and 3 or nil, fill = selected and "on_surface/0.12" or nil,
 		opacity = t.done and 0.5 or nil,
-	}, { ui.label({ text = tostring(t.summary or ""), fontSize = 10, maxLines = 1 }) })
+	}, {
+		ui.row({ gap = 6, align = "stretch" }, {
+			selectionBar(selected),
+			ui.column({ gap = 2, flexGrow = 1 }, kids),
+		}),
+	})
 end
 
 -- Reopen a done task via the same single-write edit as the ready-drop path.
@@ -1261,7 +1302,7 @@ local function renderBoardTree()
 		local cards = byLane[lane]
 		local cardChildren = {}
 		if #cards == 0 then
-			cardChildren[1] = ui.label({ text = "—", color = "on_surface/0.4" })
+			cardChildren[1] = ui.label({ text = "—", color = "on_surface/0.55" })
 		else
 			for _, t in ipairs(cards) do
 				boardFlat[#boardFlat + 1] = t
@@ -1273,7 +1314,7 @@ local function renderBoardTree()
 				key = "lane-" .. lane, accepts = { "task" }, value = lane, onDrop = "onLaneDrop",
 				direction = "column", gap = 3, paddingV = 2, radius = 4,
 			}, {
-				ui.label({ text = LANE_LABELS[lane] .. " (" .. #cards .. ")", fontSize = 9, color = "on_surface/0.6", fontWeight = "bold" }),
+				ui.label({ text = LANE_LABELS[lane] .. " (" .. #cards .. ")", fontSize = 9, color = LANE_TOKENS[lane], fontWeight = "bold" }),
 				ui.column({ gap = 3 }, cardChildren),
 			}),
 		})
@@ -1360,7 +1401,9 @@ render = function()
 			header,
 			input,
 			ui.separator({}),
-			ui.scroll({ gap = 4, flexGrow = 1, revealKey = selectedHref and ("task-" .. tostring(selectedHref)) or nil }, rows),
+			ui.scroll({ gap = 8, flexGrow = 1, align = "center", revealKey = selectedHref and ("task-" .. tostring(selectedHref)) or nil }, {
+				ui.column({ width = 420, gap = 8 }, rows),
+			}),
 		}))
 	end
 	composerFocusPending = false
