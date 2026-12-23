@@ -1148,7 +1148,7 @@ function onKey(chord, pressed)
 		if not t then return end
 		if t.done then
 			reopenTaskByWrite(t) -- DONE → READY (wrap): reopen via the existing path
-		elsif tostring(t.status or "") == "IN-PROCESS" then
+		elseif tostring(t.status or "") == "IN-PROCESS" then
 			completeTask(t) -- IN_PROGRESS → DONE (existing write path; rolls back on failure)
 		else
 			if t.creating then return end -- temp task: never optimistically mutate
