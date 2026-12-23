@@ -1,7 +1,7 @@
 id = "tomassplatch/caldav-tasks"
 name = "CalDAV Tasks Sync"
-version = "0.3.3"
-plugin_api = 26
+version = "0.3.4"
+plugin_api = 38
 author = "tomassplatch"
 license = "MIT"
 description = "To-do list synced with a CalDAV task calendar (tested with Nextcloud Tasks)."

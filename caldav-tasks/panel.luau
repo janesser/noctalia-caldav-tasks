@@ -1234,6 +1234,19 @@ local function reopenTaskByWrite(t)
 	end)
 end
 
+-- Click/D toggle: expand the selected card's inline description line (click selects the card first).
+-- Any press while a line is shown retracts it; otherwise show for the selected card if it has one.
+local function toggleDescriptionFor(t)
+	if not t then return end
+	selectedHref = tostring(t.href)
+	if pinnedDescription ~= nil then
+		pinnedDescription = nil
+	elseif tostring(t.description or "") ~= "" then
+		pinnedDescription = tostring(t.href)
+	end
+	render()
+end
+
 function onKey(chordRaw, pressed)
 	local chord = tostring(chordRaw or ""):lower()
 	if not pressed then return end
@@ -1264,16 +1277,7 @@ function onKey(chordRaw, pressed)
 	-- D: pin/unpin the selected board card's inline description line (no-op elsewhere / when absent).
 	if chord == "d" then
 		if viewMode ~= "board" then return end
-		local t = selectedTaskAny()
-		if not t then return end
-		local href = tostring(t.href)
-		if pinnedDescription ~= nil then
-			-- any D press while a description is shown retracts it (revert to normal)
-			pinnedDescription = nil
-		elseif tostring(t.description or "") ~= "" then
-			pinnedDescription = href
-		end
-		render()
+		toggleDescriptionFor(selectedTaskAny())
 		return
 	end
 	if chord == "left" then moveLane(-1); return end
@@ -1383,6 +1387,11 @@ local function boardCard(t)
 		paddingH = 8, paddingV = 6, radius = 4,
 		fill = cardFill(selected, hoveredHref == href) or "on_surface/0.05",
 		opacity = t.done and 0.5 or nil,
+		onClick = function()
+			local f
+			for _, x in ipairs(tasks or {}) do if tostring(x.href) == href then f = x break end end
+			toggleDescriptionFor(f)
+		end,
 	}, {
 		ui.row({ gap = 6, align = "stretch", tooltip = desc ~= "" and desc or nil, onHover = function(state) hoverSet(href, state) end }, {
 			selectionBar(selected),
