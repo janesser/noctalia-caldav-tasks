@@ -1286,7 +1286,8 @@ local function boardCard(t)
 		key = "board-" .. tostring(t.href or t.summary),
 		dragType = "task", payload = tostring(t.href or t.summary),
 		previewAncestor = 0, grabCursor = true,
-		radius = selected and 3 or nil, fill = selected and "on_surface/0.12" or nil,
+		paddingH = 8, paddingV = 6, radius = 4,
+		fill = selected and "on_surface/0.12" or "on_surface/0.05",
 		opacity = t.done and 0.5 or nil,
 	}, {
 		ui.row({ gap = 6, align = "stretch", tooltip = desc ~= "" and desc or nil }, {
@@ -1360,7 +1361,7 @@ local function renderBoardTree()
 				cardChildren[#cardChildren + 1] = boardCard(t)
 			end
 		end
-		columns[#columns + 1] = ui.column({ gap = 3, flexGrow = 1 }, {
+		columns[#columns + 1] = ui.column({ gap = 3, flexGrow = 1, minWidth = 170 }, {
 			ui.dropZone({
 				key = "lane-" .. lane, accepts = { "task" }, value = lane, onDrop = "onLaneDrop",
 				direction = "column", gap = 3, paddingV = 2, radius = 4,
